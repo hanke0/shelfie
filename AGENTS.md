@@ -81,6 +81,15 @@ npm run codegen
 - 图书馆对比（`domain/sync.rs`）：`library_scan` 只读出报告（DB 有 FS 无 / FS 有 DB 无 / 多余附属文件）；后续工具 `library_import_untracked`、`library_delete_untracked`、`library_purge_missing`、`library_clean_dangling`、`library_resync_metadata` 执行前重新扫描，`items` 中不再符合条件的项记为 skipped
 - 哈希工具：`library_refresh_hashes`（全部重算）、`library_fill_missing_hashes`（仅缺 MD5 / partial MD5 / SHA-256 任一项的），写回 DB 与 metadata.json，文件缺失的图书不处理
 
+## 在线阅读
+
+- 路由 `/books/:id/read`（`pages/ReaderPage.tsx`，不套 `AppLayout`）；渲染组件在 `components/reader/`，与界面无关的逻辑在 `lib/reader/`
+- EPUB/MOBI 用 `foliate-js`（无正式发布，固定到上游 commit），PDF 用 `pdfjs-dist` 的 legacy 构建（默认构建只支持最新浏览器）；`vite.config.ts` 负责输出 `/pdfjs/` 下的字体与解码器
+- 书籍内容与本站同源渲染，**必须**经 `harden-book.ts` 加固（CSP + 清除脚本），新增渲染路径时不可绕过
+- 进度：`last_position` 在 EPUB/MOBI 中为 CFI，PDF 为 `page:页码@页内偏移`；先写 localStorage 再防抖 PATCH；进度属于用户个人数据，有查看权限即可保存（KOReader 同步同理）
+- `GET /books/{id}/download` 支持 Range / If-Range / If-None-Match，PDF 依赖它按需加载
+- 阅读历史：同一来源为 web 且间隔 30 分钟内的连续保存合并为一条
+
 ## 禁止提交
 
 - `.env`、真实 `data/`、`.db` 文件

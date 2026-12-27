@@ -1,4 +1,4 @@
-import { lazy } from "react";
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { AppLayout } from "@/components/AppLayout";
@@ -7,6 +7,9 @@ import { LoginPage } from "@/pages/LoginPage";
 
 const BookDetailPage = lazy(() =>
   import("@/pages/BookDetailPage").then((m) => ({ default: m.BookDetailPage })),
+);
+const ReaderPage = lazy(() =>
+  import("@/pages/ReaderPage").then((m) => ({ default: m.ReaderPage })),
 );
 const BookListPage = lazy(() =>
   import("@/pages/BookListPage").then((m) => ({ default: m.BookListPage })),
@@ -60,6 +63,16 @@ export default function App() {
           <Route path="/reading-history" element={<ReadingHistoryPage />} />
           <Route path="/duplicates" element={<DuplicatesPage />} />
         </Route>
+        <Route
+          path="/books/:id/read"
+          element={
+            <ProtectedRoute>
+              <Suspense fallback={null}>
+                <ReaderPage />
+              </Suspense>
+            </ProtectedRoute>
+          }
+        />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

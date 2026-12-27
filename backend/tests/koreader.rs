@@ -472,7 +472,7 @@ async fn bookorbit_plugin_rejects_bad_auth_and_input() {
 }
 
 #[tokio::test]
-async fn view_only_member_progress_is_not_written_to_book() {
+async fn view_only_member_progress_is_written_to_book() {
     let app = TestApp::new().await;
     let lib = app.create_library("馆", "lib").await;
     let book = app.seed_book(lib, "RO", b"ro-content").await;
@@ -490,7 +490,7 @@ async fn view_only_member_progress_is_not_written_to_book() {
         .get(&format!("/api/v1/books/{book}"), &viewer.token)
         .await
         .json();
-    assert!(detail["reading_percent"].is_null());
+    assert_eq!(detail["reading_percent"], 90.0);
     assert_eq!(
         kosync_get(&app, &viewer, &md5_hex(b"ro-content")).await["percentage"],
         0.9

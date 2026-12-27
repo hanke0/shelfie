@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactNode } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useGetBook,
@@ -261,7 +261,6 @@ export function BookDetailPage() {
                   type="number"
                   value={currentPage}
                   onChange={(e) => setCurrentPage(e.target.value)}
-                  disabled={!canEdit}
                 />
               </label>
               <label>
@@ -271,19 +270,16 @@ export function BookDetailPage() {
                   step="0.1"
                   value={percent}
                   onChange={(e) => setPercent(e.target.value)}
-                  disabled={!canEdit}
                 />
               </label>
-              {canEdit && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  disabled={isBusy}
-                  onClick={() => void saveProgress()}
-                >
-                  {actionBusy === "progress" ? "…" : "更新"}
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={isBusy}
+                onClick={() => void saveProgress()}
+              >
+                {actionBusy === "progress" ? "…" : "更新"}
+              </button>
             </div>
           </div>
 
@@ -319,6 +315,11 @@ export function BookDetailPage() {
           </header>
 
           <div className={styles.actionBar}>
+            <Link to={`/books/${id}/read`} className="btn">
+              {(book.reading_percent ?? 0) > 0
+                ? `继续阅读 · ${Math.round(Math.min(book.reading_percent ?? 0, 100))}%`
+                : "开始阅读"}
+            </Link>
             <button
               type="button"
               className="btn btn-ghost"
@@ -330,7 +331,7 @@ export function BookDetailPage() {
             {canEdit && (
               <button
                 type="button"
-                className="btn"
+                className="btn btn-ghost"
                 disabled={isBusy}
                 onClick={() => void saveMetadata()}
               >

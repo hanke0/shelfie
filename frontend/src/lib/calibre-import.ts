@@ -1,4 +1,5 @@
 import type { Database, SqlJsStatic } from "sql.js";
+import sqlWasmUrl from "sql.js/dist/sql-wasm-browser.wasm?url";
 import type { BookMetadata } from "@/api/generated/models";
 import {
   coverMimeFromPath,
@@ -35,7 +36,7 @@ let sqlJsInit: Promise<SqlJsStatic> | null = null;
 async function getSqlJs() {
   if (!sqlJsInit) {
     sqlJsInit = import("sql.js").then(({ default: initSqlJs }) =>
-      initSqlJs({ locateFile: () => "/sql-wasm.wasm" }),
+      initSqlJs({ locateFile: () => sqlWasmUrl }),
     );
   }
   return sqlJsInit;

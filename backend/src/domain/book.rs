@@ -717,14 +717,12 @@ pub async fn update_progress(
     book_id: &Uuid,
     progress: ReadingProgress,
 ) -> AppResult<BookDetail> {
-    let detail = get_book(state, user, book_id).await?;
-    if !detail.permissions.can_edit {
-        return Err(AppError::Forbidden("Edit permission required".into()));
-    }
-
     let row = fetch_row(&state.db, book_id).await?;
     let library_id =
         Uuid::parse_str(&row.library_id).map_err(|e| AppError::Internal(e.to_string()))?;
+    // 进度属于用户自己，不改动图书，有查看权限即可保存
+    let perm = library::resolve_permission(&state.db, user, &library_id).await?;
+    library::require_view(&perm)?;
     let old_up = crate::domain::user_reading_progress::get(&state.db, &user.id, book_id).await?;
 
     crate::domain::user_reading_progress::upsert(

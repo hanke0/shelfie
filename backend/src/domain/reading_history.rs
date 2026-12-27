@@ -2,11 +2,14 @@ use crate::domain::auth::AuthUser;
 use crate::domain::book;
 use crate::error::AppResult;
 use crate::infra::ReadingProgress;
-use chrono::Utc;
+use chrono::{Duration, Utc};
 use serde::Serialize;
 use sqlx::SqlitePool;
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+/// 网页阅读器会持续自动保存进度；间隔不超过该时长的保存视为同一次阅读，合并为一条历史
+const WEB_SESSION_GAP_MINUTES: i64 = 30;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ReadingHistoryEntry {
@@ -55,6 +58,10 @@ pub async fn append_if_changed(
         return Ok(());
     }
 
+    if source == "web" && extend_web_session(db, user_id, book_id, new).await? {
+        return Ok(());
+    }
+
     let id = Uuid::new_v4();
     let now = Utc::now().to_rfc3339();
     sqlx::query(
@@ -77,6 +84,40 @@ pub async fn append_if_changed(
     .await?;
 
     Ok(())
+}
+
+/// 若该书最近一条历史是仍在进行中的网页阅读，则就地更新并返回 true
+async fn extend_web_session(
+    db: &SqlitePool,
+    user_id: &Uuid,
+    book_id: &Uuid,
+    progress: &ReadingProgress,
+) -> AppResult<bool> {
+    let now = Utc::now();
+    let session_start = now - Duration::minutes(WEB_SESSION_GAP_MINUTES);
+    let result = sqlx::query(
+        r#"
+        UPDATE reading_progress_history
+        SET percent = ?, current_page = ?, last_position = ?, recorded_at = ?
+        WHERE id = (
+                SELECT id FROM reading_progress_history
+                WHERE user_id = ? AND book_id = ?
+                ORDER BY recorded_at DESC LIMIT 1
+            )
+          AND source = 'web'
+          AND recorded_at >= ?
+        "#,
+    )
+    .bind(progress.percent)
+    .bind(progress.current_page)
+    .bind(progress.last_position.as_deref())
+    .bind(now.to_rfc3339())
+    .bind(user_id.to_string())
+    .bind(book_id.to_string())
+    .bind(session_start.to_rfc3339())
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() > 0)
 }
 
 pub async fn list_for_user(

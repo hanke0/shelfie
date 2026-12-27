@@ -369,7 +369,7 @@ async fn apply_progress_to_book(
     let library_id =
         Uuid::parse_str(&row.library_id).map_err(|e| AppError::Internal(e.to_string()))?;
     let perm = library::resolve_permission(&state.db, user, &library_id).await?;
-    if !perm.can_edit {
+    if !perm.can_view {
         return Ok(());
     }
 

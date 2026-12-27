@@ -763,3 +763,154 @@ async fn opds_recent_new_and_reading_feeds() {
     assert_eq!(xml.matches("<entry>").count(), 2);
     assert!(xml.find("Book03").unwrap() < xml.find("Book07").unwrap());
 }
+
+#[tokio::test]
+async fn download_supports_ranges_and_revalidation() {
+    let app = TestApp::new().await;
+    let lib = app.create_library("馆", "lib").await;
+    let book = app.seed_book(lib, "Range", b"0123456789").await;
+    let uri = format!("/api/v1/books/{book}/download");
+    let auth = bearer(&app.admin.token);
+    let get = |headers: Vec<(&'static str, String)>| {
+        let (app, uri, auth) = (&app, &uri, &auth);
+        async move {
+            let headers: Vec<(&str, &str)> =
+                headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            app.send(Method::GET, uri, Some(auth), None, vec![], &headers)
+                .await
+        }
+    };
+
+    let full = get(vec![]).await;
+    assert_eq!(full.status, StatusCode::OK);
+    assert_eq!(full.body, b"0123456789");
+    assert_eq!(full.headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(full.headers[header::CONTENT_LENGTH], "10");
+    assert_eq!(full.headers[header::CACHE_CONTROL], "private, no-cache");
+    let etag = full.headers[header::ETAG].to_str().unwrap().to_string();
+
+    let part = get(vec![("range", "bytes=2-5".into())]).await;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(part.body, b"2345");
+    assert_eq!(part.headers[header::CONTENT_RANGE], "bytes 2-5/10");
+
+    let suffix = get(vec![("range", "bytes=-3".into())]).await;
+    assert_eq!(suffix.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(suffix.body, b"789");
+
+    let beyond = get(vec![("range", "bytes=50-60".into())]).await;
+    assert_eq!(beyond.status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(beyond.headers[header::CONTENT_RANGE], "bytes */10");
+
+    // browsers add If-Range on their own once part of the file is cached
+    let resumed = get(vec![
+        ("range", "bytes=2-5".into()),
+        ("if-range", etag.clone()),
+    ])
+    .await;
+    assert_eq!(resumed.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(resumed.body, b"2345");
+
+    let cached = get(vec![("if-none-match", etag)]).await;
+    assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+    assert!(cached.body.is_empty());
+
+    // a stale validator must never yield a fragment of a different file
+    let stale = get(vec![
+        ("range", "bytes=2-5".into()),
+        ("if-range", "\"stale\"".into()),
+    ])
+    .await;
+    assert_eq!(stale.status, StatusCode::OK);
+    assert_eq!(stale.body, b"0123456789");
+}
+
+#[tokio::test]
+async fn web_autosaves_collapse_into_one_history_entry_per_session() {
+    let app = TestApp::new().await;
+    let lib = app.create_library("馆", "lib").await;
+    let book = app.seed_book(lib, "Session", b"content").await;
+    let token = app.admin.token.clone();
+    let save = |percent: f64, position: &'static str| {
+        let (app, token) = (&app, &token);
+        async move {
+            let res = app
+                .json(
+                    Method::PATCH,
+                    &format!("/api/v1/books/{book}/progress"),
+                    token,
+                    json!({ "reading_progress": { "percent": percent, "last_position": position } }),
+                )
+                .await;
+            assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+            assert_eq!(
+                res.json()["metadata"]["reading_progress"]["last_position"],
+                position
+            );
+        }
+    };
+    let history = || async {
+        app.get("/api/v1/users/me/reading-history", &token)
+            .await
+            .json()
+    };
+
+    save(10.0, "epubcfi(/6/2)").await;
+    save(12.0, "epubcfi(/6/4)").await;
+    save(15.0, "epubcfi(/6/6)").await;
+    let rows = history().await;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["percent"], 15.0);
+
+    // after a long pause a new session starts
+    sqlx::query("UPDATE reading_progress_history SET recorded_at = '2026-01-01T00:00:00+00:00'")
+        .execute(&app.state.db)
+        .await
+        .unwrap();
+    save(20.0, "epubcfi(/6/8)").await;
+    assert_eq!(history().await.as_array().unwrap().len(), 2);
+
+    // progress synced from another device in between is not overwritten
+    sqlx::query(
+        "UPDATE reading_progress_history SET source = 'koreader' WHERE recorded_at > '2026-01-02'",
+    )
+    .execute(&app.state.db)
+    .await
+    .unwrap();
+    save(25.0, "epubcfi(/6/10)").await;
+    let rows = history().await;
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(rows[0]["source"], "web");
+    assert_eq!(rows[1]["source"], "koreader");
+}
+
+#[tokio::test]
+async fn view_only_member_saves_own_progress_but_cannot_edit_book() {
+    let app = TestApp::new().await;
+    let lib = app.create_library("馆", "lib").await;
+    let book = app.seed_book(lib, "RO", b"content").await;
+    let viewer = app.create_user("viewer", "pass-123", "user").await;
+    app.add_member(lib, &viewer, "member", (true, false, false))
+        .await;
+
+    let res = app
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/books/{book}/progress"),
+            &viewer.token,
+            json!({ "reading_progress": { "percent": 30.0 } }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["reading_percent"], 30.0);
+
+    let res = app
+        .json(
+            Method::PATCH,
+            &format!("/api/v1/books/{book}"),
+            &viewer.token,
+            json!({ "metadata": { "title": "changed" } }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}

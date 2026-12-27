@@ -9,12 +9,13 @@ use crate::infra::{fs, http_cache, thumbnail, BookMetadata};
 use crate::state::AppState;
 use axum::{
     body::Body,
-    extract::{multipart::Multipart, Path, Query, State},
-    http::{header, HeaderMap, StatusCode},
-    response::Response,
+    extract::{multipart::Multipart, Path, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     Extension, Json,
 };
 use serde::Deserialize;
+use tower_http::services::ServeFile;
 use utoipa::IntoParams;
 use uuid::Uuid;
 
@@ -296,32 +297,51 @@ pub async fn update_cover(
     ))
 }
 
+/// 流式返回图书文件；支持 `Range`（在线阅读按需加载大文件）与 `ETag` 条件请求。
 #[utoipa::path(
     get,
     path = "/books/{id}/download",
     tag = "Books",
-    params(("id" = Uuid, Path)),
-    responses((status = 200, description = "Book file download")),
+    params(
+        ("id" = Uuid, Path),
+        ("Range" = Option<String>, Header, description = "Single byte range, e.g. `bytes=0-65535`")
+    ),
+    responses(
+        (status = 200, description = "Book file download"),
+        (status = 206, description = "Requested byte range"),
+        (status = 304, description = "Not modified (If-None-Match)"),
+        (status = 416, description = "Range not satisfiable")
+    ),
     security(("bearer_auth" = []))
 )]
 pub async fn download_book(
     State(state): State<AppState>,
     Extension(AuthContext(user)): Extension<AuthContext>,
     Path(id): Path<Uuid>,
+    req: Request,
 ) -> AppResult<Response> {
     let (path, filename) = book::get_download_path(&state, &user, &id).await?;
-    let bytes = tokio::fs::read(&path).await?;
-    let mime = mime_guess::from_path(&path)
-        .first_or_octet_stream()
-        .to_string();
     let disposition = crate::infra::content_disposition::attachment_filename(&filename);
+    let disposition =
+        HeaderValue::from_str(&disposition).map_err(|e| AppError::Internal(e.to_string()))?;
 
-    Ok(Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CONTENT_DISPOSITION, disposition)
-        .body(Body::from(bytes))
-        .unwrap())
+    let method = req.method().clone();
+    let if_range = req.headers().get(header::IF_RANGE).cloned();
+    let mut response = ServeFile::new(&path).try_call(req).await?;
+    // ServeFile 不校验 If-Range：文件已变化时须返回完整内容，避免客户端把新旧文件的片段拼在一起
+    if if_range.is_some() && if_range.as_ref() != response.headers().get(header::ETAG) {
+        let mut full = Request::new(Body::empty());
+        *full.method_mut() = method;
+        response = ServeFile::new(&path).try_call(full).await?;
+    }
+    let mut response = response.into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_DISPOSITION, disposition);
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    Ok(response)
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

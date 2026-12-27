@@ -29,7 +29,7 @@ function buildUrl(path: string, params?: Record<string, unknown>): string {
 
 export const customFetch = async <T>(
   config: FetchConfig,
-  _options?: RequestInit,
+  options?: RequestInit,
 ): Promise<T> => {
   const token = getToken();
   const headers = new Headers(config.headers);
@@ -54,6 +54,7 @@ export const customFetch = async <T>(
     headers,
     body,
     signal: config.signal,
+    keepalive: options?.keepalive,
   });
 
   if (response.status === 401) {

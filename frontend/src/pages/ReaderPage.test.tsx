@@ -1,0 +1,125 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReaderViewProps } from "@/components/reader/types";
+import { ToastProvider } from "@/context/ToastContext";
+import { setAuth } from "@/lib/auth";
+import { ReaderPage } from "./ReaderPage";
+
+let view: ReaderViewProps;
+const reader = { turn: vi.fn(), next: vi.fn(), prev: vi.fn(), goToPercent: vi.fn() };
+
+vi.mock("@/components/reader/PdfReader", () => ({ PdfReader: () => null }));
+vi.mock("@/components/reader/FoliateReader", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    FoliateReader: (props: ReaderViewProps) => {
+      view = props;
+      useImperativeHandle(props.ref, () => reader as never);
+      return null;
+    },
+  };
+});
+
+const patches: unknown[] = [];
+
+async function openReader({ path = "a.epub", canEdit = true } = {}) {
+  patches.length = 0;
+  const detail = {
+    id: "b1",
+    title: "测试书",
+    book_file_path: path,
+    last_read_at: "2026-01-01T00:00:00Z",
+    metadata: {
+      title: "测试书",
+      reading_progress: { percent: 40, last_position: "epubcfi(/6/4)" },
+    },
+    permissions: { can_view: true, can_edit: canEdit, can_delete: false },
+  };
+  vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+    if (init?.method === "PATCH") patches.push(JSON.parse(init.body as string));
+    return Response.json(detail);
+  });
+  setAuth("t", { id: "u1", username: "u", role: "user" });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ToastProvider>
+        <MemoryRouter initialEntries={["/books/b1/read"]}>
+          <Routes>
+            <Route path="/books/:id/read" element={<ReaderPage />} />
+            <Route path="/books/:id" element={<p>详情页</p>} />
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  await screen.findByText("测试书");
+}
+
+const moveTo = (percent: number, moved = true) =>
+  act(() => view.onLocation({ percent, position: `epubcfi(/6/${percent})` }, moved));
+
+beforeEach(() => vi.clearAllMocks());
+
+describe("ReaderPage", () => {
+  it("starts from the saved progress and saves only real page turns, flushing on leave", async () => {
+    await openReader();
+    expect(view.start).toMatchObject({ percent: 40, position: "epubcfi(/6/4)" });
+    act(() => view.onReady([]));
+    moveTo(40, false);
+    moveTo(42);
+    fireEvent.click(screen.getByLabelText("返回"));
+    await screen.findByText("详情页");
+    await waitFor(() =>
+      expect(patches).toEqual([
+        { reading_progress: { percent: 42, last_position: "epubcfi(/6/42)" } },
+      ]),
+    );
+  });
+
+  it("saves progress for view-only members too", async () => {
+    await openReader({ canEdit: false });
+    act(() => view.onReady([]));
+    moveTo(55);
+    fireEvent.click(screen.getByLabelText("返回"));
+    await screen.findByText("详情页");
+    await waitFor(() => expect(patches).toHaveLength(1));
+    expect(localStorage.getItem("shelfie_progress:u1:b1")).toContain('"percent":55');
+  });
+
+  it("turns pages from the keyboard, but not while typing in search", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    fireEvent.keyDown(document.body, { key: "ArrowRight" });
+    expect(reader.turn).toHaveBeenCalledExactlyOnceWith("right");
+    fireEvent.keyDown(document.body, { key: "f", ctrlKey: true });
+    fireEvent.keyDown(screen.getByRole("searchbox"), { key: "ArrowRight" });
+    expect(reader.turn).toHaveBeenCalledTimes(1);
+  });
+
+  it("jumps only when the slider is released", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    moveTo(40, false);
+    const slider = screen.getByRole("slider");
+    fireEvent.change(slider, { target: { value: "70" } });
+    expect(reader.goToPercent).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
+    expect(reader.goToPercent).toHaveBeenCalledExactlyOnceWith(70);
+  });
+
+  it("offers retry after a failure", async () => {
+    await openReader();
+    act(() => view.onError(new Error("坏了")));
+    expect(screen.getByRole("alert")).toHaveTextContent("坏了");
+    fireEvent.click(screen.getByText("重试"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("explains unsupported formats", async () => {
+    await openReader({ path: "a.djvu" });
+    expect(screen.getByRole("alert")).toHaveTextContent("暂不支持在线阅读 DJVU 格式");
+    expect(screen.queryByText("重试")).toBeNull();
+  });
+});

@@ -553,6 +553,7 @@
         "tags": [
           "Books"
         ],
+        "summary": "流式返回图书文件；支持 `Range`（在线阅读按需加载大文件）与 `ETag` 条件请求。",
         "operationId": "download_book",
         "parameters": [
           {
@@ -563,11 +564,32 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          {
+            "name": "Range",
+            "in": "header",
+            "description": "Single byte range, e.g. `bytes=0-65535`",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Book file download"
+          },
+          "206": {
+            "description": "Requested byte range"
+          },
+          "304": {
+            "description": "Not modified (If-None-Match)"
+          },
+          "416": {
+            "description": "Range not satisfiable"
           }
         },
         "security": [

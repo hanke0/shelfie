@@ -8,7 +8,14 @@ import { setAuth } from "@/lib/auth";
 import { ReaderPage } from "./ReaderPage";
 
 let view: ReaderViewProps;
-const reader = { turn: vi.fn(), next: vi.fn(), prev: vi.fn(), goToPercent: vi.fn() };
+const reader = {
+  turn: vi.fn(),
+  next: vi.fn(),
+  prev: vi.fn(),
+  goToPercent: vi.fn(),
+  clearSelection: vi.fn(),
+  goToAnnotation: vi.fn(),
+};
 
 vi.mock("@/components/reader/PdfReader", () => ({ PdfReader: () => null }));
 vi.mock("@/components/reader/FoliateReader", async () => {
@@ -23,9 +30,20 @@ vi.mock("@/components/reader/FoliateReader", async () => {
 });
 
 const patches: unknown[] = [];
+const annotationCalls: { method: string; url: string; body?: unknown }[] = [];
+const saved = {
+  id: 7,
+  text: "已有高亮",
+  note: "旧笔记",
+  color: "green",
+  drawer: "lighten",
+  pos_format: "xpointer",
+  pos0: "/body/DocFragment[1]/body/p/text().0",
+};
 
 async function openReader({ path = "a.epub", canEdit = true } = {}) {
   patches.length = 0;
+  annotationCalls.length = 0;
   const detail = {
     id: "b1",
     title: "测试书",
@@ -37,7 +55,14 @@ async function openReader({ path = "a.epub", canEdit = true } = {}) {
     },
     permissions: { can_view: true, can_edit: canEdit, can_delete: false },
   };
-  vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url.includes("/annotations")) {
+      const method = init?.method ?? "GET";
+      if (method === "GET") return Response.json({ annotations: [saved], bookmarks: [] });
+      const body = init?.body ? JSON.parse(init.body as string) : undefined;
+      annotationCalls.push({ method, url, body });
+      return method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(saved);
+    }
     if (init?.method === "PATCH") patches.push(JSON.parse(init.body as string));
     return Response.json(detail);
   });
@@ -107,6 +132,64 @@ describe("ReaderPage", () => {
     expect(reader.goToPercent).not.toHaveBeenCalled();
     fireEvent.pointerUp(slider);
     expect(reader.goToPercent).toHaveBeenCalledExactlyOnceWith(70);
+  });
+
+  const box = { left: 10, top: 10, right: 90, bottom: 30 };
+  const anchor = { text: "选中的字", pos_format: "xpointer", pos0: "p0", pos1: "p1" };
+
+  it("highlights the selection with one click", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    act(() => view.onLocation({ percent: 1, position: "x", label: "第一章" }, false));
+    act(() => view.onSelection({ box, anchor }));
+    fireEvent.click(screen.getByLabelText("蓝色"));
+    await waitFor(() => expect(screen.queryByLabelText("蓝色")).toBeNull());
+    expect(annotationCalls).toMatchObject([
+      { method: "POST", body: { ...anchor, color: "blue", note: null, chapter: "第一章" } },
+    ]);
+    expect((annotationCalls[0].body as { datetime: string }).datetime).toMatch(
+      /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/,
+    );
+    expect(reader.clearSelection).toHaveBeenCalled();
+  });
+
+  it("keeps the note draft when the selection is lost or the page is tapped", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    act(() => view.onSelection({ box, anchor }));
+    fireEvent.click(screen.getByLabelText("写笔记"));
+    fireEvent.change(screen.getByLabelText("笔记"), { target: { value: "想法" } });
+    act(() => view.onSelection(null));
+    act(() => view.onTap("right"));
+    expect(reader.turn).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("保存"));
+    await waitFor(() => expect(annotationCalls).toHaveLength(1));
+    expect(annotationCalls[0].body).toMatchObject({ note: "想法", color: "yellow" });
+  });
+
+  it("recolors and deletes an existing annotation", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    await waitFor(() => expect(view.annotations).toHaveLength(1));
+    act(() => view.onAnnotationTap(7, box));
+    expect(screen.getByText("旧笔记")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("红色"));
+    await waitFor(() => expect(screen.queryByLabelText("红色")).toBeNull());
+    act(() => view.onAnnotationTap(7, box));
+    fireEvent.click(screen.getByLabelText("删除标注"));
+    await waitFor(() => expect(annotationCalls).toHaveLength(2));
+    expect(annotationCalls).toMatchObject([
+      { method: "PATCH", body: { color: "red", note: "旧笔记" } },
+      { method: "DELETE", url: expect.stringMatching(/annotations\/7$/) },
+    ]);
+  });
+
+  it("jumps from the annotation list", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    fireEvent.click(screen.getByLabelText("标注"));
+    fireEvent.click(await screen.findByText("已有高亮"));
+    expect(reader.goToAnnotation).toHaveBeenCalledWith(expect.objectContaining({ id: 7 }));
   });
 
   it("offers retry after a failure", async () => {

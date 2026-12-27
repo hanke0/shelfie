@@ -63,6 +63,18 @@
   mix-blend-mode: multiply;
 }
 
+.pdfHighlights {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pdfHighlights div {
+  position: absolute;
+  border-radius: 2px;
+  opacity: 0.4;
+}
+
 .topBar,
 .bottomBar {
   position: absolute;
@@ -332,6 +344,94 @@
   padding-bottom: 1.25rem;
 }
 
+.annotationText,
+.annotationNote,
+.annotationMeta {
+  display: block;
+}
+
+.annotationText {
+  display: -webkit-box;
+  padding-left: 0.6rem;
+  border-left: 3px solid;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.annotationNote {
+  margin-top: 0.35rem;
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+
+.annotationMeta {
+  margin-top: 0.35rem;
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+}
+
+.popover {
+  position: fixed;
+  z-index: 5;
+  max-width: calc(100vw - 16px);
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--reader-bg);
+  box-shadow: var(--shadow-xl);
+}
+
+.popoverRow {
+  display: flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+/* 可点区域 36px，色块本身小一圈 */
+.swatch {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 7px solid var(--reader-bg);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.swatch[aria-pressed="true"] {
+  border-width: 5px;
+  box-shadow: inset 0 0 0 2px var(--reader-ink);
+}
+
+.popoverNote {
+  max-width: 320px;
+  max-height: 30vh;
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  border-top: 1px solid var(--border);
+  overflow-y: auto;
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.noteForm {
+  width: min(320px, calc(100vw - 32px));
+}
+
+.noteForm textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.noteActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
 .searchForm {
   display: flex;
   gap: 0.25rem;
@@ -466,7 +566,8 @@
   }
 
   /* 小于 16px 时 iOS 聚焦输入框会放大页面 */
-  .searchForm input {
+  .searchForm input,
+  .noteForm textarea {
     font-size: 16px;
   }
 }

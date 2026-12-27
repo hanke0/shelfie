@@ -1,4 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import type { BookAnnotationDto } from "@/api/generated/models";
+import { annotationColor } from "@/components/BookAnnotations";
 import {
   READER_FONTS,
   READER_THEMES,
@@ -66,6 +68,40 @@ export function TocPanel({
           </li>
         );
       })}
+    </ul>
+  );
+}
+
+export function AnnotationsPanel({
+  annotations,
+  onSelect,
+}: {
+  annotations: BookAnnotationDto[];
+  onSelect: (annotation: BookAnnotationDto) => void;
+}) {
+  if (!annotations.length) {
+    return <p className={styles.empty}>还没有标注。选中正文中的文字即可高亮或写笔记。</p>;
+  }
+  return (
+    <ul className={styles.list}>
+      {annotations.map((a) => (
+        <li key={a.id}>
+          <button type="button" className={styles.hit} onClick={() => onSelect(a)}>
+            <span
+              className={styles.annotationText}
+              style={{ borderLeftColor: annotationColor(a.color) }}
+            >
+              {a.text || "（无原文）"}
+            </span>
+            {a.note && <span className={styles.annotationNote}>{a.note}</span>}
+            {(a.chapter || a.pageno) && (
+              <span className={styles.annotationMeta}>
+                {a.chapter || `第 ${a.pageno} 页`}
+              </span>
+            )}
+          </button>
+        </li>
+      ))}
     </ul>
   );
 }

@@ -2,11 +2,12 @@
 //! 同步协议见 `domain/bookorbit.rs`。
 
 use crate::domain::auth::AuthUser;
+use crate::domain::bookorbit::{check_len, normalize, parse_device_datetime};
 use crate::domain::{book, library};
 use crate::error::{AppError, AppResult};
 use crate::infra::{fs, BookMetadata, MetadataAnnotation, MetadataBookmark};
 use chrono::{SecondsFormat, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::path::Path;
 use utoipa::ToSchema;
@@ -17,7 +18,7 @@ pub(crate) fn now_ts() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]
 pub struct BookAnnotationDto {
     pub id: i64,
     pub text: String,
@@ -27,9 +28,37 @@ pub struct BookAnnotationDto {
     pub color: Option<String>,
     /// lighten（高亮）/ underscore（下划线）/ strikeout（删除线）/ invert（反色）
     pub drawer: String,
+    /// xpointer（EPUB，与 KOReader 互通）/ cfi（MOBI）/ pdf
+    pub pos_format: String,
+    pub pos0: String,
+    pub pos1: Option<String>,
     pub pageno: Option<i64>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// 网页阅读器新建高亮
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAnnotationRequest {
+    pub text: String,
+    pub note: Option<String>,
+    pub chapter: Option<String>,
+    /// KOReader 颜色名
+    pub color: String,
+    /// xpointer / cfi / pdf
+    pub pos_format: String,
+    pub pos0: String,
+    pub pos1: Option<String>,
+    pub pageno: Option<i64>,
+    /// 用户本地时间 `YYYY-MM-DD HH:MM:SS`，作为同步到 KOReader 后的标注时间
+    pub datetime: String,
+}
+
+/// 整体替换颜色与笔记；`note` 为空表示清除笔记
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateAnnotationRequest {
+    pub color: String,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -48,18 +77,9 @@ pub struct BookAnnotationsResponse {
     pub bookmarks: Vec<BookBookmarkDto>,
 }
 
-type AnnotationListRow = (
-    i64,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    String,
-    Option<i64>,
-    String,
-    String,
-    String,
-);
+const ANNOTATION_DTO_COLS: &str =
+    "id, text, note, chapter, color, drawer, pos_format, pos0, pos1, \
+     pageno, created_at, updated_at";
 
 type BookmarkListRow = (
     i64,
@@ -80,30 +100,147 @@ fn fragment_index(pos: &str) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+async fn require_book_view(db: &SqlitePool, user: &AuthUser, book_id: &Uuid) -> AppResult<()> {
+    let row = book::fetch_row_internal(db, book_id).await?;
+    let library_id =
+        Uuid::parse_str(&row.library_id).map_err(|e| AppError::Internal(e.to_string()))?;
+    let perm = library::resolve_permission(db, user, &library_id).await?;
+    library::require_view(&perm)
+}
+
+/// 标注属于用户个人数据，有查看权限即可创建
+pub async fn create(
+    db: &SqlitePool,
+    user: &AuthUser,
+    book_id: &Uuid,
+    req: CreateAnnotationRequest,
+) -> AppResult<BookAnnotationDto> {
+    require_book_view(db, user, book_id).await?;
+    if !["xpointer", "cfi", "pdf"].contains(&req.pos_format.as_str()) {
+        return Err(AppError::BadRequest("invalid pos_format".into()));
+    }
+    if req.pos0.is_empty() || (req.pos_format == "xpointer" && req.pos1.is_none()) {
+        return Err(AppError::BadRequest("position is required".into()));
+    }
+    if parse_device_datetime(&req.datetime).is_none() {
+        return Err(AppError::BadRequest("invalid datetime".into()));
+    }
+    // PDF 位置包含逐行矩形，比 XPointer 长
+    let max_pos = if req.pos_format == "pdf" {
+        50_000
+    } else {
+        4000
+    };
+    check_len(Some(&req.pos0), max_pos, "pos0")?;
+    check_len(req.pos1.as_deref(), 4000, "pos1")?;
+    check_len(Some(&req.text), 10_000, "text")?;
+    check_len(req.note.as_deref(), 10_000, "note")?;
+    check_len(req.chapter.as_deref(), 500, "chapter")?;
+    check_len(Some(&req.color), 30, "color")?;
+
+    let now = now_ts();
+    let created = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"
+        INSERT INTO book_annotations (user_id, book_id, text, note, chapter, color, pos_format,
+            pos0, pos1, pageno, device_datetime, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING {ANNOTATION_DTO_COLS}
+        "#
+    )))
+    .bind(user.id.to_string())
+    .bind(book_id.to_string())
+    .bind(&req.text)
+    .bind(normalize(req.note.as_deref()))
+    .bind(normalize(req.chapter.as_deref()))
+    .bind(&req.color)
+    .bind(&req.pos_format)
+    .bind(&req.pos0)
+    .bind(&req.pos1)
+    .bind(req.pageno)
+    .bind(&req.datetime)
+    .bind(&now)
+    .bind(&now)
+    .fetch_one(db)
+    .await?;
+    refresh_snapshot(db, book_id).await?;
+    Ok(created)
+}
+
+/// 递增 `version`，下次交换时作为编辑下发给已同步的设备
+pub async fn update(
+    db: &SqlitePool,
+    user: &AuthUser,
+    book_id: &Uuid,
+    annotation_id: i64,
+    req: UpdateAnnotationRequest,
+) -> AppResult<BookAnnotationDto> {
+    require_book_view(db, user, book_id).await?;
+    check_len(req.note.as_deref(), 10_000, "note")?;
+    check_len(Some(&req.color), 30, "color")?;
+    let updated = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"
+        UPDATE book_annotations SET color = ?, note = ?, version = version + 1, updated_at = ?
+        WHERE id = ? AND user_id = ? AND book_id = ? AND deleted_at IS NULL
+        RETURNING {ANNOTATION_DTO_COLS}
+        "#
+    )))
+    .bind(&req.color)
+    .bind(normalize(req.note.as_deref()))
+    .bind(now_ts())
+    .bind(annotation_id)
+    .bind(user.id.to_string())
+    .bind(book_id.to_string())
+    .fetch_optional(db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Annotation not found".into()))?;
+    refresh_snapshot(db, book_id).await?;
+    Ok(updated)
+}
+
+/// 软删除：墓碑用于通知已同步的设备删除
+pub async fn delete(
+    db: &SqlitePool,
+    user: &AuthUser,
+    book_id: &Uuid,
+    annotation_id: i64,
+) -> AppResult<()> {
+    require_book_view(db, user, book_id).await?;
+    let result = sqlx::query(
+        "UPDATE book_annotations SET deleted_at = ? \
+         WHERE id = ? AND user_id = ? AND book_id = ? AND deleted_at IS NULL",
+    )
+    .bind(now_ts())
+    .bind(annotation_id)
+    .bind(user.id.to_string())
+    .bind(book_id.to_string())
+    .execute(db)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("Annotation not found".into()));
+    }
+    refresh_snapshot(db, book_id).await
+}
+
 pub async fn list_for_user(
     db: &SqlitePool,
     user: &AuthUser,
     book_id: &Uuid,
 ) -> AppResult<BookAnnotationsResponse> {
-    let row = book::fetch_row_internal(db, book_id).await?;
-    let library_id =
-        Uuid::parse_str(&row.library_id).map_err(|e| AppError::Internal(e.to_string()))?;
-    let perm = library::resolve_permission(db, user, &library_id).await?;
-    library::require_view(&perm)?;
+    require_book_view(db, user, book_id).await?;
 
-    let mut annotations: Vec<AnnotationListRow> = sqlx::query_as(
+    let mut annotations: Vec<BookAnnotationDto> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"
-        SELECT id, text, note, chapter, color, drawer, pageno, created_at, updated_at, pos0
+        SELECT {ANNOTATION_DTO_COLS}
         FROM book_annotations
         WHERE user_id = ? AND book_id = ? AND deleted_at IS NULL
-        ORDER BY device_datetime, id
-        "#,
-    )
+        ORDER BY pageno, device_datetime, id
+        "#
+    )))
     .bind(user.id.to_string())
     .bind(book_id.to_string())
     .fetch_all(db)
     .await?;
-    annotations.sort_by_key(|r| fragment_index(&r.9));
+    annotations.sort_by_key(|a| fragment_index(&a.pos0));
 
     let mut bookmarks: Vec<BookmarkListRow> = sqlx::query_as(
         r#"
@@ -120,20 +257,7 @@ pub async fn list_for_user(
     bookmarks.sort_by_key(|r| fragment_index(&r.6));
 
     Ok(BookAnnotationsResponse {
-        annotations: annotations
-            .into_iter()
-            .map(|r| BookAnnotationDto {
-                id: r.0,
-                text: r.1,
-                note: r.2,
-                chapter: r.3,
-                color: r.4,
-                drawer: r.5,
-                pageno: r.6,
-                created_at: r.7,
-                updated_at: r.8,
-            })
-            .collect(),
+        annotations,
         bookmarks: bookmarks
             .into_iter()
             .map(|r| BookBookmarkDto {
@@ -389,7 +513,11 @@ pub async fn restore_from_metadata(
         .bind(&a.chapter)
         .bind(&a.drawer)
         .bind(&a.color)
-        .bind(if a.pos_format == "pdf" { "pdf" } else { "xpointer" })
+        .bind(match a.pos_format.as_str() {
+            "pdf" => "pdf",
+            "cfi" => "cfi",
+            _ => "xpointer",
+        })
         .bind(&a.pos0)
         .bind(&a.pos1)
         .bind(a.pageno)

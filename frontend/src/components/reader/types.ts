@@ -1,4 +1,6 @@
 import type { Ref } from "react";
+import type { BookAnnotationDto, CreateAnnotationRequest } from "@/api/generated/models";
+import type { Box } from "@/lib/reader/pdf-highlight";
 import type { ReaderSettings } from "@/lib/reader/settings";
 
 export interface ReaderLocation {
@@ -44,6 +46,12 @@ export interface SearchState {
   truncated?: boolean;
 }
 
+/** 选中的文字；`box` 为屏幕坐标，用于放置工具条 */
+export interface ReaderSelection {
+  box: Box;
+  anchor: Pick<CreateAnnotationRequest, "text" | "pos_format" | "pos0" | "pos1" | "pageno">;
+}
+
 export type TapZone = "left" | "center" | "right";
 
 export interface ReaderHandle {
@@ -62,6 +70,8 @@ export interface ReaderHandle {
   stepSearch?(direction: 1 | -1): void;
   goToPage?(page: number): void;
   zoom?(direction: 1 | -1): void;
+  goToAnnotation(annotation: BookAnnotationDto): void;
+  clearSelection(): void;
 }
 
 export interface ReaderViewProps {
@@ -69,6 +79,7 @@ export interface ReaderViewProps {
   bookId: string;
   start: ReaderStart;
   settings: ReaderSettings;
+  annotations: BookAnnotationDto[];
   onReady: (toc: TocEntry[]) => void;
   /** `moved` 为 false 表示只是打开或重新排版，不应视为新的阅读进度 */
   onLocation: (location: ReaderLocation, moved: boolean) => void;
@@ -77,4 +88,7 @@ export interface ReaderViewProps {
   onLoadProgress: (fraction: number) => void;
   onError: (error: unknown) => void;
   onSearch: (state: SearchState) => void;
+  /** 选区稳定后触发；取消选择时为 null */
+  onSelection: (selection: ReaderSelection | null) => void;
+  onAnnotationTap: (id: number, box: Box) => void;
 }

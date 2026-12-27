@@ -8,13 +8,24 @@ import {
 } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { getGetBookQueryKey, updateProgress, useGetBook } from "@/api/generated/books/books";
+import {
+  createBookAnnotation,
+  deleteBookAnnotation,
+  getGetBookQueryKey,
+  getListBookAnnotationsQueryKey,
+  updateBookAnnotation,
+  updateProgress,
+  useGetBook,
+  useListBookAnnotations,
+} from "@/api/generated/books/books";
 import { getListMyReadingHistoryQueryKey } from "@/api/generated/users/users";
-import type { BookDetail } from "@/api/generated/models";
+import type { BookAnnotationDto, BookDetail } from "@/api/generated/models";
+import { AnnotationPopover } from "@/components/reader/AnnotationPopover";
 import { FoliateReader } from "@/components/reader/FoliateReader";
 import { PdfReader } from "@/components/reader/PdfReader";
 import { ReaderIcon } from "@/components/reader/ReaderIcon";
 import {
+  AnnotationsPanel,
   ReaderPanel,
   SearchPanel,
   SettingsPanel,
@@ -23,15 +34,18 @@ import {
 import type {
   ReaderHandle,
   ReaderLocation,
+  ReaderSelection,
   SearchState,
   TapZone,
   TocEntry,
 } from "@/components/reader/types";
 import styles from "@/components/reader/Reader.module.css";
+import { useToast } from "@/context/ToastContext";
 import { useApiAction } from "@/hooks/useApiAction";
 import { formatApiError } from "@/lib/api-error";
 import { useStoredUser } from "@/lib/auth";
 import { downloadBookFile } from "@/lib/download";
+import type { Box } from "@/lib/reader/pdf-highlight";
 import {
   pickStartProgress,
   ProgressSaver,
@@ -46,7 +60,10 @@ import {
   type ReaderSettings,
 } from "@/lib/reader/settings";
 
-type PanelName = "toc" | "search" | "settings";
+type PanelName = "toc" | "search" | "annotations" | "settings";
+type AnnotationTarget = { selection: ReaderSelection } | { id: number; box: Box };
+
+const NO_ANNOTATIONS: BookAnnotationDto[] = [];
 
 const LINE_STEP = 80;
 /** 操作工具栏后的这段时间内，位置变化不触发自动隐藏 */
@@ -166,6 +183,105 @@ function useProgressSync(book: BookDetail, userId: string) {
   return { start: start.progress, status, save };
 }
 
+/** 本地时间 `YYYY-MM-DD HH:MM:SS`（KOReader 的标注时间格式） */
+function localDatetime(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 19)
+    .replace("T", " ");
+}
+
+/** 标注数据，以及选区 / 高亮旁的工具条状态 */
+function useAnnotations(
+  bookId: string,
+  chapter: string | undefined,
+  clearSelection: () => void,
+) {
+  const qc = useQueryClient();
+  const run = useApiAction();
+  const toast = useToast();
+  const { data } = useListBookAnnotations(bookId);
+  const annotations = data?.annotations ?? NO_ANNOTATIONS;
+  const [target, setTarget] = useState<AnnotationTarget | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const open = (next: AnnotationTarget | null) => {
+    setTarget(next);
+    setEditing(false);
+  };
+  const close = () => {
+    if (target && "selection" in target) clearSelection();
+    open(null);
+  };
+  const mutate = async (action: () => Promise<unknown>, errorMessage: string) => {
+    setBusy(true);
+    const ok = await run(
+      async () => {
+        await action();
+        await qc.invalidateQueries({ queryKey: getListBookAnnotationsQueryKey(bookId) });
+      },
+      { errorMessage },
+    );
+    setBusy(false);
+    // 失败时保留工具条，避免写好的笔记丢失
+    if (ok) close();
+  };
+
+  const existing =
+    target && "id" in target ? annotations.find((a) => a.id === target.id) : undefined;
+  const selection = target && "selection" in target ? target.selection : undefined;
+  const text = existing?.text ?? selection?.anchor.text ?? "";
+  const box = selection?.box ?? (target && "box" in target ? target.box : undefined);
+
+  const popover = (existing || selection) && box && (
+    <AnnotationPopover
+      key={existing?.id ?? selection?.anchor.pos0}
+      box={box}
+      color={existing?.color}
+      note={existing?.note}
+      editing={editing}
+      busy={busy}
+      onEdit={setEditing}
+      onSave={(value) =>
+        void mutate(
+          () =>
+            existing
+              ? updateBookAnnotation(bookId, existing.id, value)
+              : createBookAnnotation(bookId, {
+                  ...selection!.anchor,
+                  ...value,
+                  chapter,
+                  datetime: localDatetime(),
+                }),
+          "标注保存失败",
+        )
+      }
+      onCopy={() => {
+        // 非 HTTPS 的局域网访问没有 clipboard API
+        const copied = navigator.clipboard?.writeText(text) ?? Promise.reject();
+        copied.then(
+          () => {
+            toast.success("已复制");
+            close();
+          },
+          () => toast.error("浏览器不允许复制，请使用系统菜单或 Ctrl+C"),
+        );
+      }}
+      onDelete={
+        existing &&
+        (() => void mutate(() => deleteBookAnnotation(bookId, existing.id), "标注删除失败"))
+      }
+    />
+  );
+
+  /** 选区消失：只关闭选区工具条，不影响已有标注的 */
+  const dropSelection = () => setTarget((t) => (t && "selection" in t ? null : t));
+
+  return { annotations, isOpen: !!popover, editing, open, close, dropSelection, popover };
+}
+
 function useFullscreen() {
   const [active, setActive] = useState(() => !!document.fullscreenElement);
   useEffect(() => {
@@ -214,6 +330,9 @@ function Reader({
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState | null>(null);
   const [scale, setScale] = useState(1);
+  const notes = useAnnotations(book.id, location?.label, () =>
+    readerRef.current?.clearSelection(),
+  );
 
   useEffect(() => saveReaderSettings(settings), [settings]);
   useEffect(() => {
@@ -251,7 +370,10 @@ function Reader({
   };
 
   const handleTap = (zone: TapZone) => {
-    if (panel) closePanel();
+    if (notes.isOpen) {
+      // 笔记写到一半时误触正文不应丢失内容
+      if (!notes.editing) notes.close();
+    } else if (panel) closePanel();
     else if (zone === "center" || settings.flow === "scrolled") setBarsVisible((v) => !v);
     else {
       setBarsVisible(false);
@@ -262,6 +384,8 @@ function Reader({
   const handleLocation = (next: ReaderLocation, moved: boolean) => {
     setLocation(next);
     if (!moved) return;
+    // 翻页后工具条的位置已失效
+    if (!notes.editing) notes.open(null);
     save(next);
     if (performance.now() - chromeUsedAt.current > CHROME_GRACE_MS) {
       setBarsVisible(false);
@@ -279,7 +403,8 @@ function Reader({
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") {
-      if (panel) closePanel();
+      if (notes.isOpen) notes.close();
+      else if (panel) closePanel();
       else setBarsVisible((v) => !v);
       return;
     }
@@ -345,6 +470,7 @@ function Reader({
       page: start?.current_page,
     },
     settings,
+    annotations: notes.annotations,
     onReady: (entries: TocEntry[]) => {
       setToc(entries);
       setReady(true);
@@ -355,6 +481,15 @@ function Reader({
     onLoadProgress: setLoaded,
     onError: setError,
     onSearch: setSearch,
+    onSelection: (selection: ReaderSelection | null) => {
+      // 笔记输入框获得焦点会使选区消失；点开已有标注时选区本就为空
+      if (notes.editing) return;
+      if (selection) notes.open({ selection });
+      else notes.dropSelection();
+    },
+    onAnnotationTap: (annotationId: number, box: Box) => {
+      if (!notes.editing) notes.open({ id: annotationId, box });
+    },
   };
 
   return (
@@ -422,6 +557,7 @@ function Reader({
           [
             ["toc", "目录"],
             ["search", "搜索"],
+            ["annotations", "标注"],
             ["settings", "阅读设置"],
           ] as const
         ).map(([name, label]) => (
@@ -489,6 +625,17 @@ function Reader({
               />
             </ReaderPanel>
           )}
+          {panel === "annotations" && (
+            <ReaderPanel title={`标注（${notes.annotations.length}）`} onClose={closePanel}>
+              <AnnotationsPanel
+                annotations={notes.annotations}
+                onSelect={(annotation) => {
+                  jump((reader) => reader.goToAnnotation(annotation));
+                  afterJump();
+                }}
+              />
+            </ReaderPanel>
+          )}
           {panel === "settings" && (
             <ReaderPanel title="阅读设置" onClose={closePanel}>
               <SettingsPanel
@@ -502,6 +649,8 @@ function Reader({
           )}
         </div>
       )}
+
+      {!failure && notes.popover}
 
       {ready && location && !failure && (
         <>

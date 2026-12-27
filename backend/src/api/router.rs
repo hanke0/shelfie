@@ -120,7 +120,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/books/{id}/cover", put(handlers::books::update_cover))
         .route(
             "/books/{id}/annotations",
-            get(handlers::books::list_book_annotations),
+            get(handlers::books::list_book_annotations)
+                .post(handlers::books::create_book_annotation),
+        )
+        .route(
+            "/books/{id}/annotations/{annotation_id}",
+            patch(handlers::books::update_book_annotation)
+                .delete(handlers::books::delete_book_annotation),
         )
         .route(
             "/books/{id}/reading-summary",

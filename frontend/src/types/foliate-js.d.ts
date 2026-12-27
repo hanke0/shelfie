@@ -31,6 +31,8 @@ interface FoliateRenderer extends HTMLElement {
   readonly pages?: number;
   readonly end?: number;
   readonly viewSize?: number;
+  goTo(target: { index: number; anchor?: (doc: Document) => Range | number }): Promise<void>;
+  getContents(): { doc: Document; index?: number }[];
 }
 
 interface FoliateLocation {
@@ -55,7 +57,7 @@ interface FoliateView extends HTMLElement {
   next(distance?: number): Promise<void>;
   prev(distance?: number): Promise<void>;
   getCFI(index: number, range: Range): string;
-  addAnnotation(annotation: { value: string }): Promise<unknown>;
+  addAnnotation(annotation: { value: string; color?: string; drawer?: string }): Promise<unknown>;
   deleteAnnotation(annotation: { value: string }): Promise<unknown>;
 }
 
@@ -66,6 +68,8 @@ declare module "foliate-js/view.js" {
 declare module "foliate-js/overlayer.js" {
   export class Overlayer {
     static highlight(rects: DOMRectList, options?: { color?: string }): SVGElement;
+    static underline(rects: DOMRectList, options?: { color?: string }): SVGElement;
+    static strikethrough(rects: DOMRectList, options?: { color?: string }): SVGElement;
   }
 }
 

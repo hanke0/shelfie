@@ -60,7 +60,7 @@ pub struct BookMetadata {
     pub bookmarks: Vec<MetadataBookmark>,
 }
 
-/// 一条标注（高亮，可带笔记）。位置为阅读器上报的原样 KOReader 位置
+/// 一条标注（高亮，可带笔记）。来自 KOReader 的位置保持上报原样
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq)]
 pub struct MetadataAnnotation {
     pub username: String,
@@ -75,7 +75,7 @@ pub struct MetadataAnnotation {
     pub color: Option<String>,
     /// KOReader 样式：lighten / underscore / strikeout / invert
     pub drawer: String,
-    /// `xpointer` 或 `pdf`
+    /// `xpointer` / `pdf` / `cfi`
     pub pos_format: String,
     pub pos0: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

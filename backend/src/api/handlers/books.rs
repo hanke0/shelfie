@@ -1,5 +1,8 @@
 use crate::api::middleware::auth::AuthContext;
-use crate::domain::annotations::{self, BookAnnotationsResponse, BookReadingSummary};
+use crate::domain::annotations::{
+    self, BookAnnotationDto, BookAnnotationsResponse, BookReadingSummary, CreateAnnotationRequest,
+    UpdateAnnotationRequest,
+};
 use crate::domain::book::{
     self, BatchMoveCategoryRequest, BatchMoveCategoryResponse, BookCard, BookDetail,
     UpdateBookRequest, UpdateProgressRequest,
@@ -236,6 +239,39 @@ pub async fn list_book_annotations(
     Ok(Json(
         annotations::list_for_user(&state.db, &user, &id).await?,
     ))
+}
+
+#[utoipa::path(post, path = "/books/{id}/annotations", tag = "Books", params(("id" = Uuid, Path)), request_body = CreateAnnotationRequest, responses((status = 201, body = BookAnnotationDto)), security(("bearer_auth" = [])))]
+pub async fn create_book_annotation(
+    State(state): State<AppState>,
+    Extension(AuthContext(user)): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<CreateAnnotationRequest>,
+) -> AppResult<(StatusCode, Json<BookAnnotationDto>)> {
+    let created = annotations::create(&state.db, &user, &id, req).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[utoipa::path(patch, path = "/books/{id}/annotations/{annotation_id}", tag = "Books", params(("id" = Uuid, Path), ("annotation_id" = i64, Path)), request_body = UpdateAnnotationRequest, responses((status = 200, body = BookAnnotationDto)), security(("bearer_auth" = [])))]
+pub async fn update_book_annotation(
+    State(state): State<AppState>,
+    Extension(AuthContext(user)): Extension<AuthContext>,
+    Path((id, annotation_id)): Path<(Uuid, i64)>,
+    Json(req): Json<UpdateAnnotationRequest>,
+) -> AppResult<Json<BookAnnotationDto>> {
+    Ok(Json(
+        annotations::update(&state.db, &user, &id, annotation_id, req).await?,
+    ))
+}
+
+#[utoipa::path(delete, path = "/books/{id}/annotations/{annotation_id}", tag = "Books", params(("id" = Uuid, Path), ("annotation_id" = i64, Path)), responses((status = 204)), security(("bearer_auth" = [])))]
+pub async fn delete_book_annotation(
+    State(state): State<AppState>,
+    Extension(AuthContext(user)): Extension<AuthContext>,
+    Path((id, annotation_id)): Path<(Uuid, i64)>,
+) -> AppResult<StatusCode> {
+    annotations::delete(&state.db, &user, &id, annotation_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(get, path = "/books/{id}/reading-summary", tag = "Books", params(("id" = Uuid, Path)), responses((status = 200, body = BookReadingSummary)), security(("bearer_auth" = [])))]

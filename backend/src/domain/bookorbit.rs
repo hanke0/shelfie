@@ -395,7 +395,7 @@ fn is_md5_hex(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn parse_device_datetime(s: &str) -> Option<NaiveDateTime> {
+pub(crate) fn parse_device_datetime(s: &str) -> Option<NaiveDateTime> {
     if s.len() != 19 {
         return None;
     }
@@ -417,7 +417,7 @@ fn check_device_id(device_id: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn check_len(value: Option<&str>, max: usize, field: &str) -> AppResult<()> {
+pub(crate) fn check_len(value: Option<&str>, max: usize, field: &str) -> AppResult<()> {
     if value.is_some_and(|v| v.chars().count() > max) {
         return Err(AppError::BadRequest(format!("{field} is too long")));
     }
@@ -470,7 +470,7 @@ fn format_ts(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn normalize(value: Option<&str>) -> Option<String> {
+pub(crate) fn normalize(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -1076,11 +1076,11 @@ async fn push_down_annotations(
         });
     }
 
-    // KOReader / Readest 只能应用 xpointer 位置，PDF 页面坐标标注不下发
+    // KOReader / Readest 只能应用 xpointer 位置，PDF 页面坐标与网页 MOBI（CFI）标注不下发
     let (skipped,): (i64,) = sqlx::query_as(
         r#"
         SELECT COUNT(*) FROM book_annotations a
-        WHERE a.user_id = ? AND a.book_id = ? AND a.deleted_at IS NULL AND a.pos_format = 'pdf'
+        WHERE a.user_id = ? AND a.book_id = ? AND a.deleted_at IS NULL AND a.pos_format <> 'xpointer'
           AND NOT EXISTS (SELECT 1 FROM annotation_sync_states s
                           WHERE s.annotation_id = a.id AND s.device_id = ?
                             AND s.last_applied_version > 0)

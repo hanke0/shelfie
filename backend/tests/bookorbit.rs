@@ -675,3 +675,131 @@ async fn exchange_rejects_invalid_input() {
         assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
     }
 }
+
+fn web_annotation(pos_format: &str) -> Value {
+    json!({
+        "text": "web words", "note": " ", "chapter": "Chapter 3", "color": "green",
+        "pos_format": pos_format, "pos0": POS, "pos1": POS_END, "datetime": DT,
+    })
+}
+
+#[tokio::test]
+async fn web_annotations_sync_to_devices() {
+    let app = TestApp::new().await;
+    let (reader, book, doc) = setup(&app).await;
+    let device = Device {
+        app: &app,
+        user: &reader,
+        id: "device-a",
+    };
+    let url = format!("/api/v1/books/{book}/annotations");
+    let exchange = |keys: Value| json!({ "books": [{ "hash": doc, "keys": keys, "keysComplete": true, "changes": [] }] });
+
+    let res = app
+        .json(
+            Method::POST,
+            &url,
+            &reader.token,
+            web_annotation("xpointer"),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let created = res.json();
+    assert_eq!(created["pos0"], POS);
+    assert_eq!(created["note"], Value::Null);
+    let id = created["id"].as_i64().unwrap();
+    assert_eq!(metadata_file(&app)["annotations"][0]["text"], "web words");
+
+    // MOBI positions stay on the web side
+    let mut mobi = web_annotation("cfi");
+    mobi["pos0"] = json!("epubcfi(/6/4!/4/2,/1:0,/1:5)");
+    let res = app.json(Method::POST, &url, &reader.token, mobi).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+
+    let res = device
+        .post("annotations/exchange", exchange(json!([])))
+        .await;
+    assert_eq!(to_apply_len(&res), 1, "{res}");
+    assert_eq!(res["results"][0]["skippedNoPosition"], 1);
+    let add = &res["results"][0]["toApply"]["add"][0];
+    assert_eq!(add["serverId"], id);
+    assert_eq!(add["color"], "green");
+    assert_eq!(add["datetime"], DT);
+    device
+        .post(
+            "annotations/exchange-ack",
+            json!({ "books": [{ "hash": doc, "deleted": [], "applied": [
+                { "serverId": id, "version": 1, "status": "applied", "verified": true }
+            ] }] }),
+        )
+        .await;
+
+    let keys = json!([{ "k": key(DT, POS), "dt": DT }]);
+    let res = app
+        .json(
+            Method::PATCH,
+            &format!("{url}/{id}"),
+            &reader.token,
+            json!({ "color": "blue", "note": "from web" }),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let res = device
+        .post("annotations/exchange", exchange(keys.clone()))
+        .await;
+    let edit = &res["results"][0]["toApply"]["edit"][0];
+    assert_eq!(edit["note"], "from web");
+    assert_eq!(edit["color"], "blue");
+
+    let res = app.delete(&format!("{url}/{id}"), &reader.token).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    let res = device.post("annotations/exchange", exchange(keys)).await;
+    assert_eq!(res["results"][0]["toApply"]["delete"][0]["serverId"], id);
+}
+
+#[tokio::test]
+async fn web_annotations_are_private_and_validated() {
+    let app = TestApp::new().await;
+    let lib = app.create_library("馆", "lib").await;
+    let viewer = app.create_user("viewer", "pass-123", "user").await;
+    let other = app.create_user("other", "pass-123", "user").await;
+    let outsider = app.create_user("outsider", "pass-123", "user").await;
+    for user in [&viewer, &other] {
+        app.add_member(lib, user, "member", (true, false, false))
+            .await;
+    }
+    let book = app.seed_book(lib, "Private", b"content").await;
+    let url = format!("/api/v1/books/{book}/annotations");
+
+    let body = web_annotation("xpointer");
+    let res = app
+        .json(Method::POST, &url, &outsider.token, body.clone())
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    for (field, value) in [
+        ("pos_format", json!("bogus")),
+        ("pos0", json!("")),
+        ("datetime", json!("2026-01-02T03:04:05Z")),
+        ("text", json!("x".repeat(10_001))),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        let res = app.json(Method::POST, &url, &viewer.token, invalid).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{field}");
+    }
+
+    // view permission is enough to annotate
+    let res = app.json(Method::POST, &url, &viewer.token, body).await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let one = format!("{url}/{}", res.json()["id"]);
+
+    let listed = app.get(&url, &other.token).await.json();
+    assert_eq!(listed["annotations"], json!([]));
+    let patch = json!({ "color": "red", "note": null });
+    let res = app.json(Method::PATCH, &one, &other.token, patch).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let res = app.delete(&one, &other.token).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    let listed = app.get(&url, &viewer.token).await.json();
+    assert_eq!(listed["annotations"].as_array().unwrap().len(), 1);
+}

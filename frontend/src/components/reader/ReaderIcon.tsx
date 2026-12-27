@@ -10,6 +10,10 @@ const PATHS = {
   next: "M9 6l6 6-6 6",
   up: "M6 15l6-6 6 6",
   down: "M6 9l6 6 6-6",
+  annotations: "M4 20h16M6 16l1-4 9-9 3 3-9 9-4 1z",
+  note: "M5 4h14v11l-5 5H5zM14 20v-5h5M8.5 9h7M8.5 12.5h4",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   undo: "M9 7L4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2",
 } as const;
 

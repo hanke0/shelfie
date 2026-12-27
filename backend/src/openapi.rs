@@ -1,6 +1,7 @@
 use crate::api::handlers;
 use crate::domain::annotations::{
     BookAnnotationDto, BookAnnotationsResponse, BookBookmarkDto, BookReadingSummary,
+    CreateAnnotationRequest, UpdateAnnotationRequest,
 };
 use crate::domain::book::{
     BatchMoveCategoryRequest, BatchMoveCategoryResponse, BookCard, BookDetail, UpdateBookRequest,
@@ -47,6 +48,9 @@ use utoipa::{Modify, OpenApi};
         handlers::books::update_book,
         handlers::books::update_progress,
         handlers::books::list_book_annotations,
+        handlers::books::create_book_annotation,
+        handlers::books::update_book_annotation,
+        handlers::books::delete_book_annotation,
         handlers::books::get_reading_summary,
         handlers::books::delete_book,
         handlers::books::update_cover,
@@ -110,6 +114,8 @@ use utoipa::{Modify, OpenApi};
         ReadingProgress,
         BookAnnotationsResponse,
         BookAnnotationDto,
+        CreateAnnotationRequest,
+        UpdateAnnotationRequest,
         BookBookmarkDto,
         BookReadingSummary,
         UpdateBookRequest,

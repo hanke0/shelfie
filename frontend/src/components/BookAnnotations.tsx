@@ -30,7 +30,7 @@ export function BookAnnotations({ data }: { data?: BookAnnotationsResponse }) {
     <>
       <p className={styles.sectionLabel}>标注与笔记（{annotations.length}）</p>
       {annotations.length === 0 ? (
-        <p className={styles.empty}>暂无标注。在 Readest 等 BookOrbit 客户端中划线或写笔记后会同步到这里。</p>
+        <p className={styles.empty}>暂无标注。在线阅读时选中文字即可标注，Readest 等 BookOrbit 客户端中的划线与笔记也会同步到这里。</p>
       ) : (
         <ul className={styles.list}>
           {annotations.map((a) => (

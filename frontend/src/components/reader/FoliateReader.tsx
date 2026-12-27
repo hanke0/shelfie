@@ -1,14 +1,20 @@
 import { useEffect, useEffectEvent, useImperativeHandle, useRef } from "react";
+import type { BookAnnotationDto } from "@/api/generated/models";
+import { annotationColor } from "@/components/BookAnnotations";
 import { fetchBookFile } from "@/lib/reader/fetch-book";
 import { findInDocument } from "@/lib/reader/search";
 import { bookStyles, type ReaderSettings } from "@/lib/reader/settings";
+import { locateXPointer, rangeToXPointers, xpointerSection } from "@/lib/reader/xpointer";
+import { visibleBox, watchSelection } from "./selection";
 import { attachTap } from "./tap";
-import type { ReaderViewProps, SearchHit, TocEntry } from "./types";
+import type { ReaderViewProps, SearchHit, TapZone, TocEntry } from "./types";
 import styles from "./Reader.module.css";
 
 const MAX_HITS = 300;
 /** 触控板惯性滚动会产生连续事件流，间隔小于此值视为同一次滚动，只翻一页 */
 const WHEEL_GAP_MS = 120;
+/** 点中高亮后，忽略同一次点击随后触发的翻页（需大于 tap 的双击等待时间） */
+const ANNOTATION_TAP_MS = 400;
 
 function flattenToc(items: FoliateTocItem[] | null | undefined, depth = 0): TocEntry[] {
   return (items ?? []).flatMap((item) => [
@@ -31,6 +37,22 @@ function applySettings(view: FoliateView, settings: ReaderSettings) {
   renderer.setStyles?.(bookStyles(settings));
 }
 
+/** 标注在当前章节中的 CFI；不属于本章或无法定位时返回 null */
+function annotationCfi(
+  view: FoliateView,
+  annotation: BookAnnotationDto,
+  doc: Document,
+  index: number,
+): string | null {
+  // 其他章节的 CFI 由 foliate 自行忽略
+  if (annotation.pos_format === "cfi") return annotation.pos0;
+  if (annotation.pos_format !== "xpointer" || xpointerSection(annotation.pos0) !== index) {
+    return null;
+  }
+  const range = locateXPointer(doc, annotation);
+  return range && view.getCFI(index, range);
+}
+
 function openExternal(href: string) {
   // 只放行网页与邮件链接：`javascript:` 会以本站身份执行
   if (/^(https?|mailto):/i.test(href.trim())) window.open(href, "_blank", "noopener,noreferrer");
@@ -45,18 +67,32 @@ function isAtBookEnd({ renderer, book }: FoliateView, sectionIndex: number): boo
   );
 }
 
+/** 屏幕坐标 = iframe 内坐标 + iframe 自身偏移 */
+function screenBox(doc: Document, range: Range, host: HTMLElement) {
+  const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
+  return visibleBox(
+    range.getClientRects(),
+    host.getBoundingClientRect(),
+    frame?.left,
+    frame?.top,
+  );
+}
+
 export function FoliateReader({
   ref,
   bookId,
   format,
   start,
   settings,
+  annotations,
   ...callbacks
 }: ReaderViewProps & { format: "epub" | "mobi" }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateView | null>(null);
   const searchRef = useRef<AbortController | null>(null);
   const highlightRef = useRef<string | null>(null);
+  /** 当前章节已画出的标注：CFI → 标注 id */
+  const drawnRef = useRef(new Map<string, number>());
 
   const emitReady = useEffectEvent(callbacks.onReady);
   const emitLocation = useEffectEvent(callbacks.onLocation);
@@ -66,6 +102,29 @@ export function FoliateReader({
   const emitError = useEffectEvent(callbacks.onError);
   const getSettings = useEffectEvent(() => settings);
   const getStart = useEffectEvent(() => start);
+  const emitSelection = useEffectEvent(callbacks.onSelection);
+  const emitAnnotationTap = useEffectEvent(callbacks.onAnnotationTap);
+
+  const drawAnnotations = useEffectEvent(async (view: FoliateView) => {
+    // 固定版式没有可供绘制的覆盖层
+    if (view.isFixedLayout) return;
+    const [content] = view.renderer.getContents();
+    const { doc, index } = content ?? {};
+    if (!doc || index === undefined) return;
+    const stale = new Set(drawnRef.current.keys());
+    const drawn = new Map<string, number>();
+    const pending: { value: string; color: string; drawer: string }[] = [];
+    for (const annotation of annotations) {
+      const value = annotationCfi(view, annotation, doc, index);
+      if (!value) continue;
+      drawn.set(value, annotation.id);
+      stale.delete(value);
+      pending.push({ value, color: annotationColor(annotation.color), drawer: annotation.drawer });
+    }
+    drawnRef.current = drawn;
+    for (const value of stale) await view.deleteAnnotation({ value });
+    for (const item of pending) await view.addAnnotation(item);
+  });
 
   useEffect(() => {
     const host = hostRef.current!;
@@ -74,6 +133,24 @@ export function FoliateReader({
     let view: FoliateView | null = null;
     let book: FoliateBook | null = null;
     let ready = false;
+    let annotationTappedAt = -Infinity;
+    const onTap = (zone: TapZone) => {
+      if (performance.now() - annotationTappedAt > ANNOTATION_TAP_MS) emitTap(zone);
+    };
+
+    const reportSelection = (doc: Document, index: number) => {
+      const selection = doc.getSelection();
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      const text = selection?.toString().trim();
+      const box = range && text ? screenBox(doc, range, host) : null;
+      if (!view || view.isFixedLayout || !range || !text || !box) return emitSelection(null);
+      if (format === "mobi") {
+        const pos0 = view.getCFI(index, range);
+        return emitSelection({ box, anchor: { text, pos_format: "cfi", pos0 } });
+      }
+      const pos = rangeToXPointers(range, index);
+      emitSelection(pos && { box, anchor: { text, pos_format: "xpointer", ...pos } });
+    };
 
     const reportLocation = (moved: boolean) => {
       const location = view?.lastLocation;
@@ -128,7 +205,9 @@ export function FoliateReader({
       view = document.createElement("foliate-view") as FoliateView;
       view.className = styles.foliate;
       view.addEventListener("load", (e) => {
-        const { doc } = (e as CustomEvent<{ doc: Document }>).detail;
+        const { doc, index } = (e as CustomEvent<{ doc: Document; index: number }>).detail;
+        drawnRef.current.clear();
+        watchSelection(doc, () => reportSelection(doc, index), signal);
         doc.addEventListener("keydown", emitKeyDown);
         doc.addEventListener("wheel", onWheel, { passive: true });
         attachTap(
@@ -138,8 +217,24 @@ export function FoliateReader({
             positionInHost(
               event.clientX + (doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0),
             ),
-          emitTap,
+          onTap,
         );
+      });
+      view.addEventListener("create-overlay", () => {
+        // 事件触发时新章节尚未挂到 renderer 上
+        queueMicrotask(() => {
+          if (view && !signal.aborted) void drawAnnotations(view);
+        });
+      });
+      view.addEventListener("show-annotation", (e) => {
+        const { value, range } = (e as CustomEvent<{ value: string; range: Range }>).detail;
+        const id = drawnRef.current.get(value);
+        const doc = range.startContainer.ownerDocument;
+        if (id === undefined || !doc || doc.getSelection()?.isCollapsed === false) return;
+        const box = screenBox(doc, range, host);
+        if (!box) return;
+        annotationTappedAt = performance.now();
+        emitAnnotationTap(id, box);
       });
       view.addEventListener("external-link", (e) => {
         e.preventDefault();
@@ -147,13 +242,23 @@ export function FoliateReader({
       });
       const { Overlayer } = await import("foliate-js/overlayer.js");
       view.addEventListener("draw-annotation", (e) => {
-        const { draw } = (
-          e as CustomEvent<{ draw: (fn: typeof Overlayer.highlight, options: object) => void }>
+        const { draw, annotation } = (
+          e as CustomEvent<{
+            draw: (fn: typeof Overlayer.highlight, options: object) => void;
+            annotation: { color?: string; drawer?: string };
+          }>
         ).detail;
-        draw(Overlayer.highlight, { color: "#e8a33d" });
+        const { color = "#e8a33d", drawer } = annotation;
+        const shape =
+          drawer === "underscore"
+            ? Overlayer.underline
+            : drawer === "strikeout"
+              ? Overlayer.strikethrough
+              : Overlayer.highlight;
+        draw(shape, { color });
       });
       view.addEventListener("wheel", onWheel, { passive: true });
-      attachTap(view, (event) => positionInHost(event.clientX), emitTap);
+      attachTap(view, (event) => positionInHost(event.clientX), onTap);
 
       host.replaceChildren(view);
       await view.open(book);
@@ -204,13 +309,21 @@ export function FoliateReader({
     if (viewRef.current) applySettings(viewRef.current, settings);
   }, [settings]);
 
+  useEffect(() => {
+    if (viewRef.current) void drawAnnotations(viewRef.current);
+  }, [annotations]);
+
   useImperativeHandle(ref, () => {
     const setHighlight = async (cfi: string | null) => {
       const view = viewRef.current;
       const previous = highlightRef.current;
       highlightRef.current = cfi;
       if (!view || view.isFixedLayout) return;
-      if (previous) await view.deleteAnnotation({ value: previous });
+      if (previous) {
+        await view.deleteAnnotation({ value: previous });
+        // 搜索结果可能与某条标注范围相同，清除后需补画
+        if (drawnRef.current.has(previous)) await drawAnnotations(view);
+      }
       if (cfi) await view.addAnnotation({ value: cfi });
     };
 
@@ -262,6 +375,22 @@ export function FoliateReader({
       clearSearch: () => {
         searchRef.current?.abort();
         void setHighlight(null);
+      },
+      goToAnnotation: (annotation) => {
+        const view = viewRef.current;
+        if (!view) return;
+        if (annotation.pos_format === "cfi") {
+          void view.goTo(annotation.pos0);
+          return;
+        }
+        const index = xpointerSection(annotation.pos0);
+        if (index === null || !view.book.sections[index]) return;
+        void view.renderer.goTo({ index, anchor: (doc) => locateXPointer(doc, annotation) ?? 0 });
+      },
+      clearSelection: () => {
+        for (const { doc } of viewRef.current?.renderer.getContents() ?? []) {
+          doc.getSelection()?.removeAllRanges();
+        }
       },
     };
   });

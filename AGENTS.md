@@ -88,6 +88,7 @@ npm run codegen
 - 书籍内容与本站同源渲染，**必须**经 `harden-book.ts` 加固（CSP + 清除脚本），新增渲染路径时不可绕过
 - 进度：`last_position` 在 EPUB/MOBI 中为 CFI，PDF 为 `page:页码@页内偏移`；先写 localStorage 再防抖 PATCH；进度属于用户个人数据，有查看权限即可保存（KOReader 同步同理）
 - `GET /books/{id}/download` 支持 Range / If-Range / If-None-Match，PDF 依赖它按需加载
+- 标注：`book_annotations` 与 KOReader 同步共用；属于用户个人数据，有查看权限即可增删改。EPUB 存 KOReader XPointer（`lib/reader/xpointer.ts`，规则须与 crengine 一致）并双向同步；MOBI 存 CFI、PDF 存逐行矩形，仅网页可见，不下发到设备。设备标注定位后会核对原文，对不上则只在列表显示
 - 阅读历史：同一来源为 web 且间隔 30 分钟内的连续保存合并为一条
 
 ## 禁止提交

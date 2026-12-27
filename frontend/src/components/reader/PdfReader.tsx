@@ -2,11 +2,22 @@ import { useEffect, useEffectEvent, useImperativeHandle, useRef } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { EventBus, PDFViewer } from "pdfjs-dist/legacy/web/pdf_viewer.mjs";
 import "pdfjs-dist/legacy/web/pdf_viewer.css";
+import type { BookAnnotationDto } from "@/api/generated/models";
+import { annotationColor } from "@/components/BookAnnotations";
 import { authHeaders, bookFileUrl, handleUnauthorized } from "@/lib/reader/fetch-book";
+import {
+  formatPdfHighlight,
+  joinPdfLines,
+  mergeLineBoxes,
+  parsePdfHighlight,
+  type Box,
+  type PdfPageRects,
+} from "@/lib/reader/pdf-highlight";
 import { formatPdfPosition, resolvePdfStart } from "@/lib/reader/pdf-position";
 import { READER_THEMES } from "@/lib/reader/settings";
+import { visibleBox, watchSelection } from "./selection";
 import { attachTap } from "./tap";
-import type { ReaderViewProps, TocEntry } from "./types";
+import type { ReaderSelection, ReaderViewProps, TapZone, TocEntry } from "./types";
 import styles from "./Reader.module.css";
 
 /** 单次 Range 请求大小；默认 64KB 对扫描版大文件会产生过多往返 */
@@ -57,6 +68,72 @@ async function scrollToOffset(
     container.scrollTop += rect.top - container.getBoundingClientRect().top + offset * rect.height;
 }
 
+/** 选中文字在各页上的矩形；逐个文本节点取，避免把整页的容器框也算进来 */
+function selectedPages(range: Range, viewer: PDFViewer): { pages: PdfPageRects[]; boxes: Box[] } {
+  const pages: PdfPageRects[] = [];
+  const boxes: Box[] = [];
+  for (let i = 0; i < viewer.pagesCount; i++) {
+    const view = viewer.getPageView(i);
+    const layer = view?.textLayer?.div as HTMLElement | undefined;
+    if (!layer || !range.intersectsNode(layer)) continue;
+    const found: Box[] = [];
+    const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!node.data.trim() || !range.intersectsNode(node)) continue;
+      const part = document.createRange();
+      part.setStart(node, node === range.startContainer ? range.startOffset : 0);
+      part.setEnd(node, node === range.endContainer ? range.endOffset : node.data.length);
+      found.push(...part.getClientRects());
+    }
+    const lines = mergeLineBoxes(found);
+    if (!lines.length) continue;
+    const { left, top, width } = view.div.getBoundingClientRect();
+    const ratio = view.viewport.width / width;
+    const toPdf = (x: number, y: number) =>
+      view.viewport.convertToPdfPoint((x - left) * ratio, (y - top) * ratio);
+    const round = (n: number) => Math.round(n * 10) / 10;
+    boxes.push(...lines);
+    pages.push({
+      page: i + 1,
+      rects: lines.map((b) => {
+        const [x1, y1] = toPdf(b.left, b.top);
+        const [x2, y2] = toPdf(b.right, b.bottom);
+        return [round(x1), round(y1), round(x2), round(y2)];
+      }),
+    });
+  }
+  return { pages, boxes };
+}
+
+function drawPage(viewer: PDFViewer, page: number, annotations: BookAnnotationDto[]) {
+  const view = viewer.getPageView(page - 1);
+  if (!view?.div) return;
+  view.div.querySelector(`:scope > .${styles.pdfHighlights}`)?.remove();
+  const layer = document.createElement("div");
+  layer.className = styles.pdfHighlights;
+  const { viewport } = view;
+  for (const annotation of annotations) {
+    const rects = parsePdfHighlight(annotation.pos0)?.find((p) => p.page === page)?.rects;
+    for (const [x1, y1, x2, y2] of rects ?? []) {
+      const [ax, ay] = viewport.convertToViewportPoint(x1, y1);
+      const [bx, by] = viewport.convertToViewportPoint(x2, y2);
+      const mark = document.createElement("div");
+      mark.dataset.annotation = String(annotation.id);
+      // 用百分比，缩放过程中也能跟随页面
+      Object.assign(mark.style, {
+        left: `${(Math.min(ax, bx) / viewport.width) * 100}%`,
+        top: `${(Math.min(ay, by) / viewport.height) * 100}%`,
+        width: `${(Math.abs(bx - ax) / viewport.width) * 100}%`,
+        height: `${(Math.abs(by - ay) / viewport.height) * 100}%`,
+        background: annotationColor(annotation.color),
+      });
+      layer.append(mark);
+    }
+  }
+  if (layer.childElementCount) view.div.append(layer);
+}
+
 interface PdfSession {
   viewer: PDFViewer;
   eventBus: EventBus;
@@ -68,6 +145,7 @@ export function PdfReader({
   bookId,
   start,
   settings,
+  annotations,
   onScaleChange,
   ...callbacks
 }: ReaderViewProps & { onScaleChange: (scale: number, preset: string | null) => void }) {
@@ -83,6 +161,11 @@ export function PdfReader({
   const emitScale = useEffectEvent(onScaleChange);
   const getScale = useEffectEvent(() => settings.pdfScale);
   const getStart = useEffectEvent(() => start);
+  const emitSelection = useEffectEvent(callbacks.onSelection);
+  const emitAnnotationTap = useEffectEvent(callbacks.onAnnotationTap);
+  const drawAnnotations = useEffectEvent((viewer: PDFViewer, page: number) =>
+    drawPage(viewer, page, annotations),
+  );
 
   useEffect(() => {
     const container = containerRef.current!;
@@ -182,6 +265,10 @@ export function PdfReader({
         (e: { state: number; matchesCount: { current: number; total: number } }) =>
           emitSearch({ searching: e.state === web.FindState.PENDING, ...e.matchesCount }),
       );
+      // 每次重新渲染（如缩放）时 pdf.js 会清掉页面里的自定义图层
+      eventBus.on("pagerendered", ({ pageNumber }: { pageNumber: number }) =>
+        drawAnnotations(viewer, pageNumber),
+      );
       eventBus.on("pagesinit", () => {
         viewer.currentScaleValue = getScale();
         const { page, offset } = resolvePdfStart(getStart(), doc.numPages);
@@ -270,7 +357,60 @@ export function PdfReader({
     container.addEventListener("wheel", onWheel, { passive: false });
     container.addEventListener("touchmove", onTouchMove, { passive: false });
     container.addEventListener("touchend", onTouchEnd);
-    attachTap(container, () => 0.5, emitTap, signal);
+    /** 高亮层不接收事件（否则会挡住选字和链接），点击时按坐标查找 */
+    const annotationAt = (e: MouseEvent): { id: number; box: Box } | null => {
+      const page = (e.target as Element | null)?.closest?.(".page");
+      const marks = [...(page?.querySelectorAll<HTMLElement>("[data-annotation]") ?? [])];
+      // 重叠时取最后画的（显示在最上层）
+      const hit = marks.reverse().find((mark) => {
+        const { left, top, right, bottom } = mark.getBoundingClientRect();
+        return left <= e.clientX && e.clientX < right && top <= e.clientY && e.clientY < bottom;
+      });
+      if (!hit) return null;
+      const box = visibleBox(
+        marks
+          .filter((mark) => mark.dataset.annotation === hit.dataset.annotation)
+          .map((mark) => mark.getBoundingClientRect()),
+        container.getBoundingClientRect(),
+      );
+      return box && { id: Number(hit.dataset.annotation), box };
+    };
+    let tapped: { id: number; box: Box } | null = null;
+    const onTap = (zone: TapZone) => {
+      if (tapped) emitAnnotationTap(tapped.id, tapped.box);
+      else emitTap(zone);
+    };
+    attachTap(
+      container,
+      (event) => {
+        tapped = annotationAt(event);
+        return 0.5;
+      },
+      onTap,
+      signal,
+    );
+
+    const readSelection = (): ReaderSelection | null => {
+      const viewer = sessionRef.current?.viewer;
+      const selection = document.getSelection();
+      if (!viewer || !selection?.rangeCount || selection.isCollapsed) return null;
+      const range = selection.getRangeAt(0);
+      if (!container.contains(range.commonAncestorContainer)) return null;
+      const text = joinPdfLines(selection.toString());
+      const { pages, boxes } = selectedPages(range, viewer);
+      const box = visibleBox(boxes, container.getBoundingClientRect());
+      if (!text || !box) return null;
+      return {
+        box,
+        anchor: {
+          text,
+          pos_format: "pdf",
+          pos0: formatPdfHighlight(pages),
+          pageno: pages[0].page,
+        },
+      };
+    };
+    watchSelection(document, () => emitSelection(readSelection()), signal);
 
     open().catch((error: unknown) => {
       if (!signal.aborted) emitError(describeError(error));
@@ -291,6 +431,11 @@ export function PdfReader({
       viewer.currentScaleValue = settings.pdfScale;
     }
   }, [settings.pdfScale]);
+
+  useEffect(() => {
+    const viewer = sessionRef.current?.viewer;
+    for (let page = 1; viewer && page <= viewer.pagesCount; page++) drawAnnotations(viewer, page);
+  }, [annotations]);
 
   useImperativeHandle(ref, () => {
     const find = (type: "" | "again", findPrevious = false) =>
@@ -335,6 +480,26 @@ export function PdfReader({
         const { page, offset } = resolvePdfStart({ position }, viewer.pagesCount);
         void scrollToOffset(containerRef.current!, viewer, page, offset);
       },
+      goToAnnotation: (annotation) => {
+        const [first] = parsePdfHighlight(annotation.pos0) ?? [];
+        const viewer = sessionRef.current?.viewer;
+        if (!viewer || !first || first.page > viewer.pagesCount) {
+          if (annotation.pageno) goToPage(annotation.pageno);
+          return;
+        }
+        void viewer.pdfDocument!.getPage(first.page).then((page) => {
+          const viewport = page.getViewport({ scale: 1 });
+          const [x1, y1, x2, y2] = first.rects[0];
+          const top = Math.min(
+            viewport.convertToViewportPoint(x1, y1)[1],
+            viewport.convertToViewportPoint(x2, y2)[1],
+          );
+          // 上方留出空间，避免被顶栏遮住
+          const offset = Math.max(0, top / viewport.height - 0.15);
+          return scrollToOffset(containerRef.current!, viewer, first.page, offset);
+        });
+      },
+      clearSelection: () => document.getSelection()?.removeAllRanges(),
       search: (query) => {
         queryRef.current = query;
         find("");

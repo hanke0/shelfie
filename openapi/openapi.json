@@ -506,6 +506,137 @@
             "bearer_auth": []
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "Books"
+        ],
+        "operationId": "create_book_annotation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAnnotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookAnnotationDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/books/{id}/annotations/{annotation_id}": {
+      "delete": {
+        "tags": [
+          "Books"
+        ],
+        "operationId": "delete_book_annotation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Books"
+        ],
+        "operationId": "update_book_annotation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "annotation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAnnotationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookAnnotationDto"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
       }
     },
     "/books/{id}/cover": {
@@ -2480,6 +2611,8 @@
           "id",
           "text",
           "drawer",
+          "pos_format",
+          "pos0",
           "created_at",
           "updated_at"
         ],
@@ -2520,6 +2653,19 @@
               "null"
             ],
             "format": "int64"
+          },
+          "pos0": {
+            "type": "string"
+          },
+          "pos1": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pos_format": {
+            "type": "string",
+            "description": "xpointer（EPUB，与 KOReader 互通）/ cfi（MOBI）/ pdf"
           },
           "text": {
             "type": "string"
@@ -3288,6 +3434,62 @@
             "description": "修改自己的密码时必填"
           },
           "new_password": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateAnnotationRequest": {
+        "type": "object",
+        "description": "网页阅读器新建高亮",
+        "required": [
+          "text",
+          "color",
+          "pos_format",
+          "pos0",
+          "datetime"
+        ],
+        "properties": {
+          "chapter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": "string",
+            "description": "KOReader 颜色名"
+          },
+          "datetime": {
+            "type": "string",
+            "description": "用户本地时间 `YYYY-MM-DD HH:MM:SS`，作为同步到 KOReader 后的标注时间"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pageno": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "pos0": {
+            "type": "string"
+          },
+          "pos1": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pos_format": {
+            "type": "string",
+            "description": "xpointer / cfi / pdf"
+          },
+          "text": {
             "type": "string"
           }
         }
@@ -4089,7 +4291,7 @@
       },
       "MetadataAnnotation": {
         "type": "object",
-        "description": "一条标注（高亮，可带笔记）。位置为阅读器上报的原样 KOReader 位置",
+        "description": "一条标注（高亮，可带笔记）。来自 KOReader 的位置保持上报原样",
         "required": [
           "username",
           "drawer",
@@ -4154,7 +4356,7 @@
           },
           "pos_format": {
             "type": "string",
-            "description": "`xpointer` 或 `pdf`"
+            "description": "`xpointer` / `pdf` / `cfi`"
           },
           "text": {
             "type": "string"
@@ -4819,6 +5021,24 @@
               "null"
             ],
             "description": "同名 metadata 中的书名（若有）"
+          }
+        }
+      },
+      "UpdateAnnotationRequest": {
+        "type": "object",
+        "description": "整体替换颜色与笔记；`note` 为空表示清除笔记",
+        "required": [
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

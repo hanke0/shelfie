@@ -6,7 +6,7 @@
     "license": {
       "name": ""
     },
-    "version": "0.7.6"
+    "version": "0.7.7"
   },
   "paths": {
     "/assets/covers/{id}": {

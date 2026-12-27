@@ -52,6 +52,14 @@ export interface ReaderSelection {
   anchor: Pick<CreateAnnotationRequest, "text" | "pos_format" | "pos0" | "pos1" | "pageno">;
 }
 
+/** 点开的注释；`box` 为注释链接的屏幕坐标 */
+export interface ReaderFootnote {
+  box: Box;
+  text: string;
+  /** 注释在书中的位置；仅存于图片属性中的注释没有 */
+  href?: string;
+}
+
 export type TapZone = "left" | "center" | "right";
 
 export interface ReaderHandle {

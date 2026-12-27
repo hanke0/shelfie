@@ -22,6 +22,7 @@ import { getListMyReadingHistoryQueryKey } from "@/api/generated/users/users";
 import type { BookAnnotationDto, BookDetail } from "@/api/generated/models";
 import { AnnotationPopover } from "@/components/reader/AnnotationPopover";
 import { FoliateReader } from "@/components/reader/FoliateReader";
+import { FootnotePopover } from "@/components/reader/FootnotePopover";
 import { PdfReader } from "@/components/reader/PdfReader";
 import { ReaderIcon } from "@/components/reader/ReaderIcon";
 import {
@@ -32,6 +33,7 @@ import {
   TocPanel,
 } from "@/components/reader/ReaderPanels";
 import type {
+  ReaderFootnote,
   ReaderHandle,
   ReaderLocation,
   ReaderSelection,
@@ -330,6 +332,7 @@ function Reader({
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState<SearchState | null>(null);
   const [scale, setScale] = useState(1);
+  const [footnote, setFootnote] = useState<ReaderFootnote | null>(null);
   const notes = useAnnotations(book.id, location?.label, () =>
     readerRef.current?.clearSelection(),
   );
@@ -370,7 +373,8 @@ function Reader({
   };
 
   const handleTap = (zone: TapZone) => {
-    if (notes.isOpen) {
+    if (footnote) setFootnote(null);
+    else if (notes.isOpen) {
       // 笔记写到一半时误触正文不应丢失内容
       if (!notes.editing) notes.close();
     } else if (panel) closePanel();
@@ -384,7 +388,8 @@ function Reader({
   const handleLocation = (next: ReaderLocation, moved: boolean) => {
     setLocation(next);
     if (!moved) return;
-    // 翻页后工具条的位置已失效
+    // 翻页后浮窗与工具条的位置已失效
+    setFootnote(null);
     if (!notes.editing) notes.open(null);
     save(next);
     if (performance.now() - chromeUsedAt.current > CHROME_GRACE_MS) {
@@ -403,7 +408,8 @@ function Reader({
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === "Escape") {
-      if (notes.isOpen) notes.close();
+      if (footnote) setFootnote(null);
+      else if (notes.isOpen) notes.close();
       else if (panel) closePanel();
       else setBarsVisible((v) => !v);
       return;
@@ -484,11 +490,16 @@ function Reader({
     onSelection: (selection: ReaderSelection | null) => {
       // 笔记输入框获得焦点会使选区消失；点开已有标注时选区本就为空
       if (notes.editing) return;
-      if (selection) notes.open({ selection });
+      if (selection) {
+        setFootnote(null);
+        notes.open({ selection });
+      }
       else notes.dropSelection();
     },
     onAnnotationTap: (annotationId: number, box: Box) => {
-      if (!notes.editing) notes.open({ id: annotationId, box });
+      if (notes.editing) return;
+      setFootnote(null);
+      notes.open({ id: annotationId, box });
     },
   };
 
@@ -505,7 +516,16 @@ function Reader({
             }}
           />
         ) : (
-          <FoliateReader key={attempt} {...viewProps} format={format as "epub" | "mobi"} />
+          <FoliateReader
+            key={attempt}
+            {...viewProps}
+            format={format as "epub" | "mobi"}
+            onFootnote={(next) => {
+              if (notes.editing) return;
+              notes.open(null);
+              setFootnote(next);
+            }}
+          />
         ))}
 
       {!ready && !failure && (
@@ -651,6 +671,18 @@ function Reader({
       )}
 
       {!failure && notes.popover}
+      {!failure && footnote && (
+        <FootnotePopover
+          footnote={footnote}
+          onJump={(href) => {
+            setFootnote(null);
+            // 露出「返回原处」，且不因随后的位置变化而收起
+            markChromeUsed();
+            setBarsVisible(true);
+            jump((reader) => reader.goToPosition(href));
+          }}
+        />
+      )}
 
       {ready && location && !failure && (
         <>

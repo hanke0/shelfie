@@ -14,10 +14,16 @@ interface FoliateSection {
   createDocument?: () => Promise<Document> | Document;
 }
 
+interface FoliateTarget {
+  index: number;
+  anchor: (doc: Document) => Element | Range | number | null;
+}
+
 interface FoliateBook {
   sections: FoliateSection[];
   toc?: FoliateTocItem[] | null;
   dir?: string;
+  resolveHref(href: string): FoliateTarget | null | undefined | Promise<FoliateTarget | undefined>;
   destroy?: () => void;
 }
 

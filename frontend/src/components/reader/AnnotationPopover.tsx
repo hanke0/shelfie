@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { annotationColor } from "@/components/BookAnnotations";
 import type { Box } from "@/lib/reader/pdf-highlight";
 import { ReaderIcon } from "./ReaderIcon";
+import { usePopoverPosition } from "./usePopoverPosition";
 import styles from "./Reader.module.css";
 
 /** 取 KOReader 支持的颜色名，同步后显示一致 */
@@ -12,8 +13,6 @@ const COLORS = [
   ["red", "红色"],
   ["purple", "紫色"],
 ] as const;
-const GAP = 12;
-const EDGE = 8;
 
 export function AnnotationPopover({
   box,
@@ -39,18 +38,7 @@ export function AnnotationPopover({
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState(note ?? "");
-
-  // 优先放在选区下方：手机系统自带的选字菜单通常在上方
-  useLayoutEffect(() => {
-    const el = ref.current!;
-    const { offsetWidth: width, offsetHeight: height } = el;
-    const below = box.bottom + GAP;
-    const above = box.top - GAP - height;
-    const top = below + height <= window.innerHeight - EDGE || above < EDGE ? below : above;
-    const left = (box.left + box.right) / 2 - width / 2;
-    el.style.top = `${Math.max(EDGE, Math.min(top, window.innerHeight - height - EDGE))}px`;
-    el.style.left = `${Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE))}px`;
-  }, [box, editing]);
+  usePopoverPosition(ref, box, editing);
 
   return (
     <div ref={ref} className={styles.popover} role="dialog" aria-label="标注">

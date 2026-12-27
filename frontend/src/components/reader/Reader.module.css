@@ -416,6 +416,27 @@
   overflow-wrap: anywhere;
 }
 
+.footnoteText {
+  max-width: 420px;
+  max-height: 40vh;
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.footnoteJump {
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--reader-accent);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
 .noteForm {
   width: min(320px, calc(100vw - 32px));
 }

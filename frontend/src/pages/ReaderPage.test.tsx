@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReaderViewProps } from "@/components/reader/types";
+import type { ReaderFootnote, ReaderViewProps } from "@/components/reader/types";
 import { ToastProvider } from "@/context/ToastContext";
 import { setAuth } from "@/lib/auth";
 import { ReaderPage } from "./ReaderPage";
@@ -13,6 +13,7 @@ const reader = {
   next: vi.fn(),
   prev: vi.fn(),
   goToPercent: vi.fn(),
+  goToPosition: vi.fn(),
   clearSelection: vi.fn(),
   goToAnnotation: vi.fn(),
 };
@@ -182,6 +183,24 @@ describe("ReaderPage", () => {
       { method: "PATCH", body: { color: "red", note: "旧笔记" } },
       { method: "DELETE", url: expect.stringMatching(/annotations\/7$/) },
     ]);
+  });
+
+  it("shows a footnote without leaving the page, and jumps only on request", async () => {
+    await openReader();
+    act(() => view.onReady([]));
+    const { onFootnote } = view as unknown as { onFootnote: (note: ReaderFootnote) => void };
+    const footnote = { box, text: "注释内容", href: "notes.xhtml#n1" };
+    act(() => onFootnote(footnote));
+    expect(screen.getByText("注释内容")).toBeInTheDocument();
+    act(() => view.onTap("right"));
+    expect(screen.queryByText("注释内容")).toBeNull();
+    expect(reader.turn).not.toHaveBeenCalled();
+    expect(reader.goToPosition).not.toHaveBeenCalled();
+
+    act(() => onFootnote(footnote));
+    fireEvent.click(screen.getByText("跳转到注释"));
+    expect(screen.queryByText("注释内容")).toBeNull();
+    expect(reader.goToPosition).toHaveBeenCalledExactlyOnceWith("notes.xhtml#n1");
   });
 
   it("jumps from the annotation list", async () => {

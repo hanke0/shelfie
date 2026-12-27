@@ -2,12 +2,13 @@ import { useEffect, useEffectEvent, useImperativeHandle, useRef } from "react";
 import type { BookAnnotationDto } from "@/api/generated/models";
 import { annotationColor } from "@/components/BookAnnotations";
 import { fetchBookFile } from "@/lib/reader/fetch-book";
+import { isNoteLink, readNote } from "@/lib/reader/footnote";
 import { findInDocument } from "@/lib/reader/search";
 import { bookStyles, type ReaderSettings } from "@/lib/reader/settings";
 import { locateXPointer, rangeToXPointers, xpointerSection } from "@/lib/reader/xpointer";
 import { visibleBox, watchSelection } from "./selection";
 import { attachTap } from "./tap";
-import type { ReaderViewProps, SearchHit, TapZone, TocEntry } from "./types";
+import type { ReaderFootnote, ReaderViewProps, SearchHit, TapZone, TocEntry } from "./types";
 import styles from "./Reader.module.css";
 
 const MAX_HITS = 300;
@@ -86,7 +87,10 @@ export function FoliateReader({
   settings,
   annotations,
   ...callbacks
-}: ReaderViewProps & { format: "epub" | "mobi" }) {
+}: ReaderViewProps & {
+  format: "epub" | "mobi";
+  onFootnote: (footnote: ReaderFootnote) => void;
+}) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<FoliateView | null>(null);
   const searchRef = useRef<AbortController | null>(null);
@@ -104,6 +108,7 @@ export function FoliateReader({
   const getStart = useEffectEvent(() => start);
   const emitSelection = useEffectEvent(callbacks.onSelection);
   const emitAnnotationTap = useEffectEvent(callbacks.onAnnotationTap);
+  const emitFootnote = useEffectEvent(callbacks.onFootnote);
 
   const drawAnnotations = useEffectEvent(async (view: FoliateView) => {
     // 固定版式没有可供绘制的覆盖层
@@ -150,6 +155,18 @@ export function FoliateReader({
       }
       const pos = rangeToXPointers(range, index);
       emitSelection(pos && { box, anchor: { text, pos_format: "xpointer", ...pos } });
+    };
+
+    const openNote = async (
+      view: FoliateView,
+      a: Element,
+      href: string,
+      box: ReaderFootnote["box"],
+    ) => {
+      const note = await readNote(view.book, a, href);
+      if (signal.aborted) return;
+      if (note) emitFootnote({ box, ...note });
+      else await view.goTo(href);
     };
 
     const reportLocation = (moved: boolean) => {
@@ -235,6 +252,16 @@ export function FoliateReader({
         if (!box) return;
         annotationTappedAt = performance.now();
         emitAnnotationTap(id, box);
+      });
+      view.addEventListener("link", (e) => {
+        const { a, href } = (e as CustomEvent<{ a: Element; href: string }>).detail;
+        if (!view || !isNoteLink(a)) return;
+        const range = a.ownerDocument.createRange();
+        range.selectNode(a);
+        const box = screenBox(a.ownerDocument, range, host);
+        if (!box) return;
+        e.preventDefault();
+        void openNote(view, a, href, box);
       });
       view.addEventListener("external-link", (e) => {
         e.preventDefault();
